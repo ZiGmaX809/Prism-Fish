@@ -13,7 +13,9 @@
 
 namespace ascii_ocean {
 
-inline constexpr size_t kMaxFish       = 16u;
+/* 鱼缸容量：出厂 5 条，最多再放 3 条。满了之后再加鱼必须先放生一条
+   （小程序会让用户选择放生谁；串口 addfish 自动放生最老的普通鱼） */
+inline constexpr size_t kMaxFish       = 8u;
 inline constexpr size_t kMaxFood       = 24u;
 inline constexpr size_t kMaxBubbles    = 32u;
 inline constexpr size_t kMaxParticles  = 32u;
@@ -21,16 +23,89 @@ inline constexpr size_t kKelpColumns   = 10u;
 inline constexpr int32_t kMaxStrips    = 64;
 
 /**
- * @brief Built-in ASCII Ocean fish species.
+ * @brief Fish & kelp rarity tiers.
+ */
+enum class Rarity : uint8_t {
+  kCommon    = 0, ///< 普通 (N)
+  kRare      = 1, ///< 稀有 (R)
+  kEpic      = 2, ///< 史诗 (SR)
+  kLegendary = 3, ///< 传说 (SSR)
+};
+
+/**
+ * @brief Kelp stalk varieties (visual & rarity diversity).
+ */
+enum class KelpKind : uint8_t {
+  kRibbonKelp  = 0, ///< 普通：翠绿阔叶海带
+  kFeatherWeed = 1, ///< 普通：细羽摇曳水草
+  kCoralKelp   = 2, ///< 稀有：赤焰分叉珊瑚藻
+  kGlowKelp    = 3, ///< 史诗：幽光星草（叶尖呼吸微光）
+};
+
+/**
+ * @brief Built-in ASCII Ocean fish species (IDs 0..4 kept stable for compatibility).
  */
 enum class SpeciesId : uint8_t {
-  kGlowFish   = 0, ///< Iconic luminous cyan `><(((o>` fish with breathing halo
-  kGoldfish   = 1, ///< Warm golden friendly cruiser
-  kClownfish  = 2, ///< Coral-striped kelp-sheltering reef darter
-  kBass       = 3, ///< Olive-green agile cruiser with keen food sense
-  kFlyingFish = 4, ///< Blue-silver swift glider with wing-spread pose
-  kCount      = 5,
+  kGlowFish    = 0,  ///< 传说 SSR：棱镜荧光鱼（青蓝呼吸光环）
+  kGoldfish    = 1,  ///< 普通 N  ：金鱼
+  kClownfish   = 2,  ///< 普通 N  ：小丑鱼（依偎水草）
+  kBass        = 3,  ///< 普通 N  ：翡翠鲈鱼（抢食敏锐）
+  kFlyingFish  = 4,  ///< 稀有 R  ：银翼飞鱼（上层展翼）
+  kGuppy       = 5,  ///< 普通 N  ：孔雀鱼（彩尾灵动）
+  kBlueTang    = 6,  ///< 稀有 R  ：蓝吊鱼（宝蓝黄尾）
+  kAngelfish   = 7,  ///< 稀有 R  ：神仙鱼（高挑飘逸）
+  kPuffer      = 8,  ///< 史诗 SR ：河豚（周期鼓肚）
+  kLanternFish = 9,  ///< 史诗 SR ：灯笼鱼（暖光诱饵）
+  kKoi         = 10, ///< 史诗 SR ：三色锦鲤
+  kDragonFish  = 11, ///< 传说 SSR：金龙鱼（金色呼吸光环）
+  kSeaTurtle   = 12, ///< 史诗 SR ：海龟（慢速巡游）
+  kCount       = 13,
 };
+
+/**
+ * @brief Static metadata entry for a fish species.
+ */
+struct SpeciesMeta {
+  const char* name;          ///< Short ASCII name for serial logs
+  Rarity      rarity;        ///< Rarity tier
+  uint8_t     weight;        ///< Weighted random draw weight (total = 100)
+  bool        fixed_adult;   ///< True if species always renders its signature adult form
+};
+
+/**
+ * @brief Lookup metadata table entry for a fish species.
+ */
+constexpr SpeciesMeta species_meta(SpeciesId sp) {
+  switch (sp) {
+    case SpeciesId::kGlowFish:    return {"GlowFish",    Rarity::kLegendary, 2u,  true};
+    case SpeciesId::kGoldfish:    return {"Goldfish",    Rarity::kCommon,    17u, false};
+    case SpeciesId::kClownfish:   return {"Clownfish",   Rarity::kCommon,    14u, false};
+    case SpeciesId::kBass:        return {"Bass",        Rarity::kCommon,    13u, false};
+    case SpeciesId::kFlyingFish:  return {"FlyingFish",  Rarity::kRare,      8u,  false};
+    case SpeciesId::kGuppy:       return {"Guppy",       Rarity::kCommon,    16u, false};
+    case SpeciesId::kBlueTang:    return {"BlueTang",    Rarity::kRare,      9u,  false};
+    case SpeciesId::kAngelfish:   return {"Angelfish",   Rarity::kRare,      8u,  false};
+    case SpeciesId::kPuffer:      return {"Puffer",      Rarity::kEpic,      3u,  false};
+    case SpeciesId::kLanternFish: return {"LanternFish", Rarity::kEpic,      3u,  false};
+    case SpeciesId::kKoi:         return {"Koi",         Rarity::kEpic,      3u,  false};
+    case SpeciesId::kDragonFish:  return {"DragonFish",  Rarity::kLegendary, 2u,  true};
+    case SpeciesId::kSeaTurtle:   return {"SeaTurtle",   Rarity::kEpic,      2u,  false};
+    default:                      return {"Goldfish",    Rarity::kCommon,    0u,  false};
+  }
+}
+
+/**
+ * @brief Short rarity label string (ASCII).
+ */
+constexpr const char* rarity_name(Rarity r) {
+  switch (r) {
+    case Rarity::kCommon:    return "N";
+    case Rarity::kRare:      return "R";
+    case Rarity::kEpic:      return "SR";
+    case Rarity::kLegendary: return "SSR";
+    default:                 return "N";
+  }
+}
 
 /**
  * @brief Fish growth visual stages (`kGlowFish` always renders its iconic glowing form).
@@ -176,13 +251,17 @@ struct FishVisual {
   uint8_t   wave_amp     = 2u;
   bool      blinking     = false;
   bool      biting       = false;
-  bool      wings_spread = false;
+  bool      wings_spread = false; ///< Flying fish wing-spread OR pufferfish puff state
 };
 
 /**
  * @brief Callback invoked once per dirty strip during `AsciiOceanWorld::render_frame()`.
+ *
+ * @return True when the strip was accepted for DMA transfer. Return false to abort the
+ *         rest of the frame: `render_frame()` stops immediately and keeps the dirty
+ *         spans, so the caller can schedule a full redraw to recover the screen.
  */
-using StripSubmitFn = void (*)(int32_t strip_idx,
+using StripSubmitFn = bool (*)(int32_t strip_idx,
                                int32_t x0_px,
                                int32_t y0_px,
                                int32_t w_px,

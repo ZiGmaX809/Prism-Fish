@@ -8,4 +8,38 @@ config AF_DEBUG_SERIAL
         orient, pause, reset, stats) over USB Serial JTAG. Disable for completely
         silent release builds.
 
+config AF_BLE_ENABLE
+    bool "Enable BLE control (NimBLE)"
+    default y
+    help
+        Enables a lightweight NimBLE GATT service for direct phone / WeChat
+        Mini Program control (scene switch, feeding, and live status notify).
+
+config AF_WIFI_ENABLE
+    bool "Enable WiFi station and web feed API"
+    default n
+    help
+        Connects to the configured access point and serves an HTTP API for
+        feeding over the LAN: GET/POST /api/feed, GET /api/status, plus a
+        minimal built-in page at /. Also advertises http://ascii-fish.local
+        via mDNS. Leave SSID empty to run without WiFi (default).
+
+config AF_WIFI_SSID
+    string "WiFi SSID fallback (used only when NVS has none)"
+    default ""
+    help
+        Fallback SSID, used only when no credentials are stored in NVS.
+        At runtime the serial command 'wifi <ssid> <password>' or the web
+        API POST /api/wifi stores credentials in NVS (no reflash needed).
+        2.4 GHz network name. 32 characters maximum.
+
+config AF_WIFI_PASSWORD
+    string "WiFi password fallback"
+    default ""
+    help
+        Fallback password used together with AF_WIFI_SSID when NVS is
+        empty. WPA2 passwords must be at least 8 characters. Leave empty
+        only for open networks.
+
 endmenu
+

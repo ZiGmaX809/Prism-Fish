@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
         "src/kelp_field.cpp"
+        "src/fish_sprites.cpp"
+        "src/fish_sprite_blit.cpp"
         "src/fish_renderer.cpp"
         "src/ocean_world.cpp"
     INCLUDE_DIRS

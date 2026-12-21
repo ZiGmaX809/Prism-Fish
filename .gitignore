@@ -1,7 +1,11 @@
 # ESP-IDF build artifacts & generated configs
 build/
+build-*/
+dist/
 sdkconfig
 sdkconfig.old
+sdkconfig.esp32s3
+sdkconfig.esp32c3
 managed_components/
 dependencies.lock
 

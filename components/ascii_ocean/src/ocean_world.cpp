@@ -7,29 +7,57 @@
 
 #include <cstring>
 
-#include "draw_5x7.hpp"
+#include "ascii_ocean/draw_5x7.hpp"
 
 namespace ascii_ocean {
 namespace {
 
 inline constexpr uint32_t kMunchCooldownTicks = 90u;
 
+/** 碰撞盒半宽高（微米）：按像素精灵实际尺寸换算（1px ≈ 97.5um @240x240） */
 void species_hitbox_um(SpeciesId sp, LifeStage st, uint16_t& hw, uint16_t& hh) {
   if (sp == SpeciesId::kGlowFish) {
-    hw = 4500u;
-    hh = 1000u;
+    hw = 1900u;  ///< 发光鱼精灵 38x12
+    hh = 650u;
+    return;
+  }
+  if (sp == SpeciesId::kDragonFish) {
+    hw = 2000u;  ///< 金龙鱼精灵 40x14
+    hh = 750u;
+    return;
+  }
+  if (sp == SpeciesId::kSeaTurtle) {   ///< 海龟精灵 22x12 / 30x14：壳宽而扁
+    if (st == LifeStage::kFry) { hw = 700u; hh = 400u; }
+    else if (st == LifeStage::kElder) { hw = 1650u; hh = 750u; }
+    else { hw = 1250u; hh = 650u; }
+    return;
+  }
+  if (sp == SpeciesId::kAngelfish) {
+    if (st == LifeStage::kFry) { hw = 650u; hh = 550u; }
+    else if (st == LifeStage::kElder) { hw = 1250u; hh = 1150u; }
+    else { hw = 1050u; hh = 950u; }
+    return;
+  }
+  if (sp == SpeciesId::kPuffer) {
+    if (st == LifeStage::kFry) { hw = 650u; hh = 450u; }
+    else if (st == LifeStage::kElder) { hw = 1350u; hh = 1000u; }
+    else { hw = 1150u; hh = 900u; }
     return;
   }
   if (st == LifeStage::kFry) {
-    hw = 2700u;
-    hh = 750u;
+    hw = (sp == SpeciesId::kLanternFish) ? 850u : 700u;
+    hh = (sp == SpeciesId::kLanternFish) ? 550u : 400u;
   } else if (st == LifeStage::kElder) {
-    hw = 5200u;
-    hh = 1900u;
+    hw = (sp == SpeciesId::kGuppy) ? 1150u : 1600u;
+    hh = (sp == SpeciesId::kGuppy) ? 600u : 800u;
   } else {
-    hw = 4200u;
-    hh = 1600u;
+    hw = (sp == SpeciesId::kGuppy) ? 950u : 1300u;
+    hh = (sp == SpeciesId::kGuppy) ? 500u : 680u;
   }
+}
+
+bool is_legendary_species(SpeciesId sp) {
+  return species_meta(sp).rarity == Rarity::kLegendary;
 }
 
 } // namespace
@@ -58,6 +86,7 @@ void AsciiOceanWorld::reset_default() {
 
   tick_ = 0u;
   last_munch_tick_ = 0u;
+  spawn_seq_counter_ = 0u;
   particle_cursor_ = 0u;
   paused_ = false;
   kelp_.reset(geom_, seabed_gy_);
@@ -74,7 +103,13 @@ void AsciiOceanWorld::reset_default() {
 
 bool AsciiOceanWorld::spawn_fish(SpeciesId species, LifeStage stage,
                                  int32_t x_px, int32_t y_px) {
+  /* 物种和阶段都会被拿去查精灵表，越界值必须在这里拦住
+     （恢复存档、解析外部指令时都可能混进非法值） */
   if (static_cast<uint8_t>(species) >= static_cast<uint8_t>(SpeciesId::kCount)) {
+    return false;
+  }
+  if ((stage != LifeStage::kFry) && (stage != LifeStage::kAdult) &&
+      (stage != LifeStage::kElder)) {
     return false;
   }
   size_t slot = kMaxFish;
@@ -109,13 +144,204 @@ bool AsciiOceanWorld::spawn_fish(SpeciesId species, LifeStage stage,
   f.wander_dy = static_cast<int8_t>(rng_.next_range(-3, 3));
   f.wander_timer = static_cast<uint8_t>(25u + rng_.next_bound(45u));
   f.wave_phase = static_cast<uint8_t>(rng_.next_bound(64u));
-  f.wave_amp = (species == SpeciesId::kGlowFish) ? 3u : 2u;
+  // 摆尾幅度：传说 3，海龟 1（四肢划水，尾巴不该大幅摆动），其余 2
+  f.wave_amp = is_legendary_species(species) ? 3u
+             : (species == SpeciesId::kSeaTurtle ? 1u : 2u);
   f.blink_cd = static_cast<uint16_t>(60u + rng_.next_bound(120u));
   f.bubble_idle_cd = static_cast<uint8_t>(45u + rng_.next_bound(90u));
   f.wing_cd = static_cast<uint16_t>(90u + rng_.next_bound(120u));
+  f.spawn_seq = ++spawn_seq_counter_;
 
   mark_fish_dirty(f);
   return true;
+}
+
+bool AsciiOceanWorld::is_full() const {
+  for (size_t i = 0u; i < kMaxFish; ++i) {
+    if (!fish_[i].active) {
+      return false;
+    }
+  }
+  return true;
+}
+
+RandomSpawnResult AsciiOceanWorld::draw_random_fish() {
+  RandomSpawnResult res{};
+
+  // 1) 按稀有度权重随机抽取物种
+  uint32_t total_w = 0u;
+  for (uint8_t i = 0u; i < static_cast<uint8_t>(SpeciesId::kCount); ++i) {
+    total_w += species_meta(static_cast<SpeciesId>(i)).weight;
+  }
+  SpeciesId chosen = SpeciesId::kGoldfish;
+  if (total_w > 0u) {
+    uint32_t roll = rng_.next_bound(total_w);
+    for (uint8_t i = 0u; i < static_cast<uint8_t>(SpeciesId::kCount); ++i) {
+      const auto sp = static_cast<SpeciesId>(i);
+      const uint32_t w = species_meta(sp).weight;
+      if (roll < w) {
+        chosen = sp;
+        break;
+      }
+      roll -= w;
+    }
+  }
+
+  const SpeciesMeta meta = species_meta(chosen);
+  LifeStage stage = LifeStage::kAdult;
+  if (!meta.fixed_adult) {
+    const uint32_t sr = rng_.next_bound(100u);
+    if (sr < 25u) stage = LifeStage::kFry;
+    else if (sr < 80u) stage = LifeStage::kAdult;
+    else stage = LifeStage::kElder;
+  }
+
+  res.ok        = true;
+  res.pool_full = is_full(); // 满缸与否只做提示，放不放进鱼缸由调用方决定
+  res.species   = chosen;
+  res.stage     = stage;
+  res.rarity    = meta.rarity;
+  return res;
+}
+
+bool AsciiOceanWorld::add_fish(SpeciesId species, LifeStage stage) {
+  const bool ok = spawn_fish(species, stage);
+  if (ok) {
+    celebrate_new_fish(species_meta(species).rarity);
+  }
+  return ok;
+}
+
+void AsciiOceanWorld::celebrate_new_fish(Rarity rarity) {
+  // 找到刚加入的那条鱼，触发气泡与水花迎新特效（高稀有度特效更丰富）
+  for (size_t i = 0u; i < kMaxFish; ++i) {
+    FishEntity& f = fish_[i];
+    if (f.active && f.spawn_seq == spawn_seq_counter_) {
+      const int32_t px = geom_.um_to_px(f.x_um);
+      const int32_t py = geom_.um_to_px(f.y_um);
+      if (rarity == Rarity::kLegendary) {
+        f.bubble_burst_rem = 6u;
+        f.bubble_burst_cd = 0u;
+        emit_particles(ParticleKind::kSplash, px, py, 8u);
+      } else if (rarity == Rarity::kEpic) {
+        f.bubble_burst_rem = 4u;
+        f.bubble_burst_cd = 0u;
+        emit_particles(ParticleKind::kSplash, px, py, 5u);
+      } else {
+        f.bubble_burst_rem = 2u;
+        f.bubble_burst_cd = 0u;
+        emit_particles(ParticleKind::kSplash, px, py, 3u);
+      }
+      break;
+    }
+  }
+}
+
+uint32_t AsciiOceanWorld::suggested_release_id() const {
+  if (!is_full()) {
+    return 0u; // 不满就不需要放生
+  }
+  const FishEntity* victim = nullptr;
+  uint8_t best_rarity = 255u;
+  for (size_t i = 0u; i < kMaxFish; ++i) {
+    const FishEntity& f = fish_[i];
+    if (!f.active) continue;
+    const uint8_t r = static_cast<uint8_t>(species_meta(f.species).rarity);
+    // 先比稀有度（越普通越先放生），同稀有度再比入缸早晚（越早越先放生）
+    const bool rarer = (r < best_rarity);
+    const bool same_rarity_but_older =
+        (r == best_rarity) && (victim != nullptr) && (f.spawn_seq < victim->spawn_seq);
+    if (rarer || same_rarity_but_older) {
+      best_rarity = r;
+      victim = &f;
+    }
+  }
+  return (victim != nullptr) ? victim->spawn_seq : 0u;
+}
+
+bool AsciiOceanWorld::release_fish(uint32_t id) {
+  if (id == 0u) {
+    return false; // 入缸序号从 1 开始，0 不是合法序号
+  }
+  for (size_t i = 0u; i < kMaxFish; ++i) {
+    FishEntity& f = fish_[i];
+    if (!f.active || (f.spawn_seq != id)) continue;
+    mark_fish_dirty(f); // 先记下旧位置，下一帧才会把这里的水背景重画出来
+    f.active = false;
+    return true;
+  }
+  return false;
+}
+
+size_t AsciiOceanWorld::collect_fish_by_age(size_t* order) const {
+  /* 鱼池数组的下标顺序不等于入缸顺序（放生后的空位会被新鱼复用），
+     所以按入缸序号 spawn_seq（单调递增）从小到大逐个挑出来。
+     鱼最多 kMaxFish 条，这里的双重循环开销可以忽略 */
+  size_t written = 0u;
+  uint32_t last_seq = 0u;
+  while (written < kMaxFish) {
+    size_t best = kMaxFish;
+    uint32_t best_seq = 0xFFFFFFFFu;
+    for (size_t i = 0u; i < kMaxFish; ++i) {
+      const FishEntity& f = fish_[i];
+      if (!f.active || (f.spawn_seq <= last_seq) || (f.spawn_seq >= best_seq)) continue;
+      best_seq = f.spawn_seq;
+      best = i;
+    }
+    if (best >= kMaxFish) break; // 已经全部挑完
+    order[written++] = best;
+    last_seq = best_seq;
+  }
+  return written;
+}
+
+size_t AsciiOceanWorld::list_fish(FishInfo* out, size_t max_count) const {
+  if ((out == nullptr) || (max_count == 0u)) {
+    return 0u;
+  }
+  size_t order[kMaxFish];
+  const size_t n = collect_fish_by_age(order);
+  const size_t limit = (max_count < n) ? max_count : n;
+  for (size_t i = 0u; i < limit; ++i) {
+    const FishEntity& f = fish_[order[i]];
+    out[i] = FishInfo{f.spawn_seq, f.species, f.stage};
+  }
+  return limit;
+}
+
+size_t AsciiOceanWorld::export_fish(FishSeed* out, size_t max_count) const {
+  if ((out == nullptr) || (max_count == 0u)) {
+    return 0u;
+  }
+  size_t order[kMaxFish];
+  const size_t n = collect_fish_by_age(order);
+  const size_t limit = (max_count < n) ? max_count : n;
+  for (size_t i = 0u; i < limit; ++i) {
+    const FishEntity& f = fish_[order[i]];
+    out[i] = FishSeed{f.species, f.stage};
+  }
+  return limit;
+}
+
+size_t AsciiOceanWorld::restore_fish(const FishSeed* seeds, size_t count) {
+  clear_fish();
+  // 序号从 1 重新分配：入缸序号只在本次运行期内有意义，重启前后的同一序号
+  // 可能对应不同的鱼，所以小程序每次连接都以新下发的列表为准
+  spawn_seq_counter_ = 0u;
+  if ((seeds == nullptr) || (count == 0u)) {
+    return 0u;
+  }
+  // 存档条数超过当前上限（例如以后把 kMaxFish 调小）时保留最后入缸的那几条，
+  // 与"满了先放生最早入缸的鱼"是同一个规则
+  const size_t first = (count > kMaxFish) ? (count - kMaxFish) : 0u;
+  size_t restored = 0u;
+  for (size_t i = first; i < count; ++i) {
+    // 物种或阶段越界的条目直接跳过，不能让一条坏数据中断整批恢复
+    if (spawn_fish(seeds[i].species, seeds[i].stage)) {
+      ++restored;
+    }
+  }
+  return restored;
 }
 
 void AsciiOceanWorld::clear_fish() {
@@ -222,6 +448,27 @@ int32_t AsciiOceanWorld::trim_kelp_px(int32_t x_px, int32_t y_px, int32_t radius
     emit_particles(ParticleKind::kLeaf, px, py, static_cast<uint8_t>(min_i32(cut, 6)));
   }
   return cut;
+}
+
+int32_t AsciiOceanWorld::trim_kelp_all(uint8_t target_cells) {
+  /* 全部水草统一剪到 target_cells（0 = 默认 43 格，约为出厂平均高度） */
+  return kelp_.trim_all(geom_, target_cells, dirty_);
+}
+
+uint8_t AsciiOceanWorld::kelp_avg_cells() const {
+  uint32_t sum = 0u;
+  for (size_t i = 0u; i < kKelpColumns; ++i) {
+    sum += kelp_.column(i).height_cells;
+  }
+  return static_cast<uint8_t>(sum / kKelpColumns);
+}
+
+size_t AsciiOceanWorld::export_kelp_heights(uint8_t* out, size_t max_count) const {
+  return kelp_.export_heights(out, max_count);
+}
+
+size_t AsciiOceanWorld::restore_kelp_heights(const uint8_t* cells, size_t count) {
+  return kelp_.restore_heights(geom_, cells, count, dirty_);
 }
 
 void AsciiOceanWorld::spawn_bubble(int32_t x_um, int32_t y_um, uint8_t tier) {
@@ -453,6 +700,18 @@ void AsciiOceanWorld::step_fish(size_t idx) {
       f.wing_ticks = 32u;
       f.wing_cd = static_cast<uint16_t>(140u + rng_.next_bound(140u));
     }
+  } else if (f.species == SpeciesId::kPuffer && f.stage != LifeStage::kFry) {
+    // 河豚周期短暂鼓肚并吐一串小泡泡
+    if (f.wing_ticks > 0u) {
+      --f.wing_ticks;
+    } else if (f.wing_cd > 0u) {
+      --f.wing_cd;
+    } else {
+      f.wing_ticks = 45u;
+      f.wing_cd = static_cast<uint16_t>(180u + rng_.next_bound(180u));
+      f.bubble_burst_rem = 3u;
+      f.bubble_burst_cd = 0u;
+    }
   }
 
   const int32_t spd_mag = abs_i32(f.vx_q4) + abs_i32(f.vy_q4);
@@ -587,8 +846,31 @@ void AsciiOceanWorld::step_fish(size_t idx) {
         const int32_t pref_y = (geom_.phys_h_um * 28) / 100;
         steer_y += clamp_i32((pref_y - f.y_um) / (geom_.cell_um * 6), -3, 3);
         target_speed = (f.wing_ticks > 0u) ? 10 : 8;
-      } else if (f.species == SpeciesId::kGlowFish) {
-        target_speed = 6; // Serene majestic prism centerpiece
+      } else if (f.species == SpeciesId::kGlowFish || f.species == SpeciesId::kDragonFish) {
+        target_speed = 6; // Serene majestic legendary centerpiece
+      } else if (f.species == SpeciesId::kLanternFish) {
+        // 深海灯笼鱼偏好中下层暗水域
+        const int32_t pref_y = (geom_.phys_h_um * 68) / 100;
+        steer_y += clamp_i32((pref_y - f.y_um) / (geom_.cell_um * 6), -3, 3);
+        target_speed = 6;
+      } else if (f.species == SpeciesId::kSeaTurtle) {
+        // 海龟慢速巡游，偏好中下层（贴近海床却不触底）
+        const int32_t pref_y = (geom_.phys_h_um * 72) / 100;
+        steer_y += clamp_i32((pref_y - f.y_um) / (geom_.cell_um * 10), -2, 2);
+        target_speed = 4;
+      } else if (f.species == SpeciesId::kAngelfish) {
+        // 神仙鱼优雅悬浮在中层
+        const int32_t pref_y = (geom_.phys_h_um * 48) / 100;
+        steer_y += clamp_i32((pref_y - f.y_um) / (geom_.cell_um * 8), -2, 2);
+        target_speed = 5;
+      } else if (f.species == SpeciesId::kPuffer) {
+        target_speed = (f.wing_ticks > 0u) ? 3 : 6;
+      } else if (f.species == SpeciesId::kGuppy) {
+        target_speed = 9;
+      } else if (f.species == SpeciesId::kBlueTang) {
+        target_speed = 8;
+      } else if (f.species == SpeciesId::kKoi) {
+        target_speed = 6;
       }
     }
   }
@@ -645,32 +927,40 @@ void AsciiOceanWorld::render_background_strip(const StripRect& sr, uint16_t* dst
   const int32_t y0_px = sr.y0_px;
   const int32_t x1_px = x0_px + sr.span_w_px - 1;
   const int32_t y1_px = y0_px + sr.strip_h_px - 1;
-  const int32_t col0  = (x0_px >= 6) ? (((x0_px - 5) / 6) * 6) : 0;
 
-  // Minimalist warm luminous seabed gravel & shells (full 7px rows only, zero bottom clip)
+  // 像素风海底砂层：顶边 1px 亮沙线 + 暗沙主体 + 稀疏鹅卵石/贝壳亮点
   const int32_t bed_y0 = seabed_gy_ * geom_.cell_px;
   if (y1_px >= bed_y0) {
-    static constexpr char kBedChars[8] = {'.', ':', ',', '.', ':', 'o', '.', '@'};
-    for (int32_t row_y = bed_y0 + 3; row_y + 7 <= geom_.disp_h_px; row_y += 8) {
-      if (row_y + 7 <= y0_px || row_y > y1_px) continue;
-      for (int32_t px = col0; px <= x1_px; px += 6) {
-        const uint8_t h = cell_coord_hash(px / 6, row_y);
-        if ((h & 3u) == 0u) continue;
-        const char ch = kBedChars[(h >> 2) & 7u];
-        const uint16_t col = (ch == '@') ? ascii_pal_[4] : ascii_pal_[6];
-        detail::draw_glyph_5x7(sr, dst, px, row_y, ch, 1, col);
+    const uint16_t sand_hi = detail::pack_rgb565(104, 92, 72, big_endian_rgb565_);
+    const uint16_t sand_lo = detail::pack_rgb565(46, 42, 36, big_endian_rgb565_);
+    const int32_t fill_y0 = max_i32(bed_y0, y0_px);
+    for (int32_t y = fill_y0; y <= y1_px; ++y) {
+      detail::fill_rect_clip(sr, dst, x0_px, y, sr.span_w_px, 1,
+                             (y == bed_y0) ? sand_hi : sand_lo);
+    }
+    // 鹅卵石：坐标 hash 决定布点与颜色，跨条带稳定（同坐标同结果）
+    const int32_t gx0 = (x0_px / 4) * 4;
+    const int32_t gy0 = (fill_y0 / 4) * 4;
+    for (int32_t gy = gy0; gy <= y1_px; gy += 4) {
+      for (int32_t gx = gx0; gx <= x1_px; gx += 4) {
+        const uint8_t h = cell_coord_hash(gx / 4, gy / 4);
+        if ((h & 7u) >= 2u) continue; ///< 1/4 概率有石头
+        const uint16_t peb = ((h >> 4) & 3u) == 0u ? ascii_pal_[6]   ///< 暖色贝壳
+                            : ((h >> 4) & 3u) == 1u ? ascii_pal_[9]  ///< 砂色石
+                                                    : sand_hi;
+        detail::fill_rect_clip(sr, dst, gx, gy, 2, 2, peb);
       }
     }
   }
 
-  kelp_.render_strip(geom_, sr, tick_, ascii_pal_, dst);
+  kelp_.render_strip(geom_, sr, tick_, ascii_pal_, big_endian_rgb565_, dst);
 }
 
 void AsciiOceanWorld::compose_strip(const StripRect& sr, uint16_t* dst) const {
   // Layer 1: Background (#000000 + seabed + swaying kelp)
   render_background_strip(sr, dst);
 
-  // Layer 2: Food pellets
+  // Layer 2: 鱼粮颗粒（2x2 像素碎屑，周期性闪一下高光）
   const uint16_t food_hi = detail::pack_rgb565(255, 246, 178, big_endian_rgb565_);
   const uint16_t food_lo = detail::pack_rgb565(252, 198, 62, big_endian_rgb565_);
   for (size_t i = 0u; i < kMaxFood; ++i) {
@@ -679,18 +969,19 @@ void AsciiOceanWorld::compose_strip(const StripRect& sr, uint16_t* dst) const {
     const int32_t cx = geom_.um_to_px(p.x_um);
     const int32_t cy = geom_.um_to_px(p.y_um);
     if (cy + 6 < sr.y0_px || cy - 6 >= sr.y0_px + sr.strip_h_px) continue;
-    const char ch = (p.nutrition >= 2u) ? '+' : '*';
-    const uint16_t col = (((tick_ >> 4) & 3u) == 0u) ? food_hi : food_lo;
-    detail::draw_glyph_5x7(sr, dst, cx - 2, cy - 3, ch, 1, col);
+    const bool twinkle = (((tick_ >> 4) & 3u) == 0u);
+    detail::fill_rect_clip(sr, dst, cx, cy, 2, 2, twinkle ? food_hi : food_lo);
+    detail::plot_clip(sr, dst, cx + 2, cy + 2,
+                      detail::pack_rgb565(190, 142, 34, big_endian_rgb565_));
   }
 
-  // Layer 3: ASCII fish (regular species first, luminous ><(((o> GlowFish on top!)
+  // Layer 3: 像素实体鱼（普通/稀有/史诗先画，传说鱼最后画在最上层！）
   for (int pass = 0; pass < 2; ++pass) {
     for (size_t i = 0u; i < kMaxFish; ++i) {
       const FishEntity& f = fish_[i];
       if (!f.active) continue;
-      const bool is_glow = (f.species == SpeciesId::kGlowFish);
-      if ((pass == 0 && is_glow) || (pass == 1 && !is_glow)) continue;
+      const bool is_top = is_legendary_species(f.species);
+      if ((pass == 0 && is_top) || (pass == 1 && !is_top)) continue;
       const FishVisual vis = make_visual(f);
       const int32_t ax = geom_.um_to_px(f.x_um);
       const int32_t ay = geom_.um_to_px(f.y_um);
@@ -709,9 +1000,10 @@ void AsciiOceanWorld::compose_strip(const StripRect& sr, uint16_t* dst) const {
     detail::draw_glow_bubble(sr, cx, cy, b.tier, big_endian_rgb565_, dst);
   }
 
-  // Layer 5: Particles (splash, cut kelp leaves, sporadic *munch* popup)
+  // Layer 5: 粒子（水花、剪下来的碎叶、偶发的 *munch* 浮字）
   const uint16_t c_splash = detail::pack_rgb565(180, 248, 255, big_endian_rgb565_);
   const uint16_t c_leaf   = detail::pack_rgb565(76, 224, 114, big_endian_rgb565_);
+  const uint16_t c_leaf2  = detail::pack_rgb565(40, 150, 78, big_endian_rgb565_);
   for (size_t i = 0u; i < kMaxParticles; ++i) {
     const Particle& p = particles_[i];
     if (p.life == 0u) continue;
@@ -720,8 +1012,11 @@ void AsciiOceanWorld::compose_strip(const StripRect& sr, uint16_t* dst) const {
     if (p.kind == ParticleKind::kMunchText) {
       detail::draw_munch_popup(sr, px, py, p.life, big_endian_rgb565_, dst);
     } else if (p.kind == ParticleKind::kLeaf) {
-      const char ch = ((i & 1u) == 0u) ? ',' : '\'';
-      detail::draw_glyph_5x7(sr, dst, px - 2, py - 3, ch, 1, c_leaf);
+      // 碎叶：2x2 像素叶片，旋转下落感由两色错位表现
+      detail::plot_clip(sr, dst, px, py, c_leaf);
+      detail::plot_clip(sr, dst, px + 1, py, c_leaf2);
+      detail::plot_clip(sr, dst, px, py + 1, c_leaf2);
+      detail::plot_clip(sr, dst, px + 1, py + 1, c_leaf);
     } else {
       detail::plot_clip(sr, dst, px, py, c_splash);
       if (p.life > 5u) detail::plot_clip(sr, dst, px + 1, py, c_splash);
@@ -729,16 +1024,15 @@ void AsciiOceanWorld::compose_strip(const StripRect& sr, uint16_t* dst) const {
   }
 }
 
-uint32_t AsciiOceanWorld::render_frame(uint16_t* strip_buf_a,
-                                       uint16_t* strip_buf_b,
-                                       StripSubmitFn cb,
-                                       void* user,
-                                       bool force_full) {
-  if (strip_buf_a == nullptr || cb == nullptr) return 0u;
+bool AsciiOceanWorld::render_frame(uint16_t* strip_buf_a,
+                                   uint16_t* strip_buf_b,
+                                   StripSubmitFn cb,
+                                   void* user,
+                                   bool force_full) {
+  if (strip_buf_a == nullptr || cb == nullptr) return false;
 
   const int32_t sc_cnt = min_i32(geom_.strip_count(), kMaxStrips);
   const uint64_t dirty_mask = dirty_.strip_mask();
-  uint32_t submitted = 0u;
   uint16_t* cur_buf = strip_buf_a;
   const bool ping_pong = (strip_buf_b != nullptr);
 
@@ -757,13 +1051,17 @@ uint32_t AsciiOceanWorld::render_frame(uint16_t* strip_buf_a,
     const int32_t span_w = x1 - x0 + 1;
     const StripRect sr{x0, y0, span_w, sh};
     compose_strip(sr, cur_buf);
-    cb(s, x0, y0, span_w, sh, cur_buf, user);
-    ++submitted;
+    // cb 返回 false = 提交失败（上一条 DMA 超时未回收或驱动报错）。此刻滞留的
+    // DMA 很可能仍在读取两块乒乓缓冲之一，继续 compose 会把撕裂内容写进正在
+    // 传输的缓冲；必须立即中止且不清 dirty，由调用方安排下一帧整屏重画恢复。
+    if (!cb(s, x0, y0, span_w, sh, cur_buf, user)) {
+      return false;
+    }
     if (ping_pong) cur_buf = (cur_buf == strip_buf_a) ? strip_buf_b : strip_buf_a;
   }
 
   dirty_.clear();
-  return submitted;
+  return true;
 }
 
 OceanStats AsciiOceanWorld::stats() const {

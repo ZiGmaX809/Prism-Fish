@@ -1,393 +1,128 @@
 /**
  * @file fish_renderer.cpp
- * @brief Luminous `><(((o>` glow fish, 4 multi-stage ASCII species, glow bubbles, and `*munch*`.
+ * @brief 像素实体鱼绘制入口（13 种鱼）、呼吸光环、灯笼诱饵微光、发光泡泡与 *munch* 浮字。
  */
 
-#include "draw_5x7.hpp"
+#include "ascii_ocean/draw_5x7.hpp"
+#include "fish_sprites.hpp"
 
 namespace ascii_ocean::detail {
-namespace {
 
-struct Rgb8 {
-  uint8_t r;
-  uint8_t g;
-  uint8_t b;
-};
+/* ========================================================================== */
+/* 13 个物种 16 色调色板（索引 0 透明；过暗颜色 bake 时自动抬亮防隐形）        */
+/* ========================================================================== */
 
-// 12-step 0.25Hz Gamma-2.2 prism-visible cyan breathing halo LUT
-static constexpr Rgb8 kOrthHalo[12] = {
-    {24, 152, 184}, {26, 158, 190}, {30, 170, 202}, {35, 184, 216},
-    {38, 194, 226}, {40, 200, 232}, {40, 200, 232}, {38, 194, 226},
-    {35, 184, 216}, {30, 170, 202}, {26, 158, 190}, {24, 152, 184},
-};
-
-static constexpr Rgb8 kDiagHalo[12] = {
-    {16, 104, 128}, {17, 109, 134}, {19, 118, 144}, {21, 130, 158},
-    {23, 139, 169}, {24, 144, 176}, {24, 144, 176}, {23, 139, 169},
-    {21, 130, 158}, {19, 118, 144}, {17, 109, 134}, {16, 104, 128},
-};
-
-struct Glyph7x9 {
-  uint8_t rows[9];
-};
-
-inline Glyph7x9 glow_glyph_7x9(char c) {
-  switch (c) {
-    case '>': return {{0x00u, 0x10u, 0x08u, 0x04u, 0x02u, 0x04u, 0x08u, 0x10u, 0x00u}};
-    case '<': return {{0x00u, 0x04u, 0x08u, 0x10u, 0x20u, 0x10u, 0x08u, 0x04u, 0x00u}};
-    case '(': return {{0x04u, 0x08u, 0x10u, 0x10u, 0x10u, 0x10u, 0x10u, 0x08u, 0x04u}};
-    case ')': return {{0x10u, 0x08u, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x08u, 0x10u}};
-    case 'o': return {{0x00u, 0x00u, 0x1Cu, 0x22u, 0x22u, 0x22u, 0x1Cu, 0x00u, 0x00u}};
-    case '-': return {{0x00u, 0x00u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x00u, 0x00u, 0x00u}};
-    default:  return {{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}};
-  }
-}
-
+/* [0] 棱镜荧光鱼 (SSR)：霓虹青蓝 */
 static constexpr uint8_t kPalGlow[16][3] = {
-    {0, 0, 0},       {14, 52, 82},    {64, 242, 255},  {132, 252, 255},
-    {214, 255, 255}, {28, 184, 224},  {18, 28, 56},    {255, 255, 255},
-    {96, 248, 255},  {18, 128, 172},  {82, 232, 255},  {188, 255, 255},
-    {48, 212, 244},  {160, 254, 255}, {20, 96, 138},   {236, 255, 255},
+    {  0,   0,   0}, {  6,  64, 104}, { 18, 150, 214}, { 56, 210, 250},
+    {150, 244, 255}, { 36, 184, 232}, { 10,  22,  54}, {255, 255, 255},
+    {232, 255, 255}, {120, 238, 255}, { 96, 236, 255}, { 12, 112, 170},
+    {205, 255, 255}, {255, 170, 214}, {188, 150, 255}, {255, 255, 255},
 };
 
+/* [1] 金鱼 (N)：暖金橙 */
 static constexpr uint8_t kPalGoldfish[16][3] = {
-    {0, 0, 0},       {68, 50, 20},    {255, 192, 8},   {255, 213, 87},
-    {255, 232, 163}, {204, 153, 12},  {28, 24, 24},    {255, 250, 224},
-    {255, 236, 150}, {184, 132, 14},  {242, 156, 22},  {246, 250, 255},
-    {208, 222, 242}, {255, 224, 112}, {78, 60, 22},    {249, 226, 158},
+    {  0,   0,   0}, {112,  32,  10}, {228,  92,  22}, {255, 142,  44},
+    {255, 190,  98}, {248, 116,  30}, { 44,  18,  10}, {255, 255, 255},
+    {255, 232, 176}, {255, 176,  96}, {255, 240, 208}, {192,  54,  14},
+    {255, 248, 230}, {255, 255, 255}, {255, 210, 140}, {255, 255, 255},
 };
 
+/* [2] 小丑鱼 (N)：珊瑚橙白 */
 static constexpr uint8_t kPalClownfish[16][3] = {
-    {0, 0, 0},       {28, 30, 36},    {236, 58, 22},   {248, 114, 34},
-    {252, 254, 255}, {182, 24, 24},   {22, 24, 28},    {255, 255, 255},
-    {255, 246, 232}, {152, 20, 22},   {190, 204, 212}, {255, 234, 188},
-    {124, 28, 24},   {255, 146, 52},  {255, 186, 84},  {232, 242, 248},
+    {  0,   0,   0}, { 24,  20,  22}, {214,  48,  14}, {250, 104,  26},
+    {255, 150,  60}, {244,  92,  22}, { 24,  18,  16}, {255, 255, 255},
+    {255, 200, 150}, {255, 138,  52}, {252, 252, 248}, { 24,  20,  22},
+    {255, 236, 220}, {255, 255, 255}, {255, 255, 255}, {255, 255, 255},
 };
 
+/* [3] 翡翠鲈鱼 (N)：橄榄翠绿 */
 static constexpr uint8_t kPalBass[16][3] = {
-    {0, 0, 0},       {28, 44, 38},    {143, 172, 126}, {199, 208, 141},
-    {220, 224, 154}, {122, 132, 89},  {36, 48, 36},    {250, 255, 219},
-    {228, 240, 166}, {65, 80, 64},    {166, 174, 121}, {238, 246, 204},
-    {98, 114, 84},   {182, 206, 134}, {238, 235, 166}, {142, 154, 112},
+    {  0,   0,   0}, { 14,  40,  30}, { 30, 104,  66}, { 84, 176, 106},
+    {176, 222, 130}, { 58, 142,  92}, { 24,  28,  24}, {255, 255, 255},
+    {214, 244, 170}, {132, 206, 132}, { 18,  62,  44}, { 22,  76,  52},
+    {232, 240, 186}, {196,  90,  40}, {255, 255, 255}, {255, 255, 255},
 };
 
+/* [4] 银翼飞鱼 (R)：银蓝薰衣草 */
 static constexpr uint8_t kPalFlyingFish[16][3] = {
-    {0, 0, 0},       {52, 28, 78},    {72, 138, 212},  {127, 162, 228},
-    {189, 198, 244}, {224, 208, 240}, {24, 24, 42},    {254, 254, 255},
-    {255, 236, 252}, {42, 62, 118},   {204, 184, 212}, {240, 248, 255},
-    {92, 154, 228},  {74, 132, 204},  {106, 87, 156},  {255, 232, 250},
+    {  0,   0,   0}, { 30,  44,  96}, { 58,  96, 190}, {150, 178, 232},
+    {224, 232, 250}, {124, 148, 216}, { 24,  26,  42}, {255, 255, 255},
+    {255, 255, 255}, {196, 208, 240}, { 96, 112, 190}, { 46,  60, 120},
+    {250, 250, 255}, {255, 255, 255}, {255, 255, 255}, {255, 255, 255},
 };
 
-constexpr int32_t kAsciiScale  = 2;
-constexpr int32_t kAsciiPitchX = 11;
-constexpr int32_t kAsciiPitchY = 14;
-
-constexpr char mirror_ascii_char(char c) {
-  switch (c) {
-    case '>': return '<';
-    case '<': return '>';
-    case '(': return ')';
-    case ')': return '(';
-    case '{': return '}';
-    case '}': return '{';
-    case '/': return '\\';
-    case '\\': return '/';
-    case '`': return '\'';
-    case '\'': return '`';
-    default: return c;
-  }
-}
-
-struct AsciiCanvas {
-  uint8_t rows = 0u;
-  uint8_t cols = 0u;
-  char    ch[3][12]{};
-  uint8_t pal[3][12]{};
+/* [5] 孔雀鱼 (N)：薄荷青身(2/3/4) + 粉紫/珊瑚/柠檬黄彩尾(a/b/c/d) */
+static constexpr uint8_t kPalGuppy[16][3] = {
+    {  0,   0,   0}, { 36,  40,  70}, { 46, 130, 150}, {118, 206, 206},
+    {210, 246, 244}, {255,  96, 168}, { 24,  26,  36}, {255, 255, 255},
+    {250, 255, 255}, {255, 170, 214}, {196, 116, 255}, {255, 134,  96},
+    {255, 246, 198}, {255, 214,  84}, {255, 255, 255}, {255, 255, 255},
 };
 
-void write_row(AsciiCanvas& out, uint8_t r, const char* chars,
-               const uint8_t* pals, uint8_t n, bool flip_x) {
-  for (uint8_t i = 0u; i < n; ++i) {
-    const uint8_t di = flip_x ? static_cast<uint8_t>(n - 1u - i) : i;
-    out.ch[r][di]  = flip_x ? mirror_ascii_char(chars[i]) : chars[i];
-    out.pal[r][di] = pals[i];
-  }
-}
+/* [6] 蓝吊鱼 (R)：宝蓝身(2/3) + 深靛纹(5) + 亮柠檬黄尾(a/b) */
+static constexpr uint8_t kPalBlueTang[16][3] = {
+    {  0,   0,   0}, { 14,  30,  70}, { 18,  84, 210}, { 40, 124, 246},
+    { 92, 170, 255}, {255, 214,  40}, { 24,  22,  26}, {255, 255, 255},
+    {150, 200, 255}, {255, 240, 130}, { 26,  24,  30}, { 24,  60, 160},
+    {140, 200, 255}, {255, 255, 255}, {255, 255, 255}, {255, 255, 255},
+};
 
-void build_ascii_species(const FishVisual& vis, AsciiCanvas& out) {
-  const bool flip_x = (vis.facing_x < 0);
-  const bool wag = ((vis.anim_frame & 1u) != 0u);
-  const char eye = vis.blinking ? '-' : 'o';
-  const char mouth = vis.biting ? '<' : '>';
+/* [7] 神仙鱼 (R)：珍珠银白(4) + 深海炭蓝竖斑(5) + 浅金背缘(2/3) */
+static constexpr uint8_t kPalAngelfish[16][3] = {
+    {  0,   0,   0}, { 34,  38,  52}, {150, 170, 196}, {222, 232, 244},
+    {250, 252, 255}, {208, 220, 236}, { 24,  24,  32}, {255, 255, 255},
+    {255, 255, 255}, {238, 244, 252}, { 42,  50,  74}, { 26,  30,  44},
+    {255, 255, 255}, {248, 210, 110}, {255, 255, 255}, {255, 255, 255},
+};
 
-  switch (vis.species) {
-    case SpeciesId::kGoldfish: {
-      if (vis.stage == LifeStage::kFry) {
-        out.rows = 1u; out.cols = 5u;
-        const char r0[5] = {wag ? '}' : '>', '(', '(', eye, mouth};
-        const uint8_t p0[5] = {5u, 2u, 3u, 7u, 3u};
-        write_row(out, 0u, r0, p0, 5u, flip_x);
-      } else if (vis.stage == LifeStage::kElder) {
-        out.rows = 3u; out.cols = 10u;
-        const char r0[10] = {wag ? ' ' : '~', wag ? '~' : '\\', ' ', '_', '_', '^', '^', '_', '_', ' '};
-        const uint8_t p0[10] = {11u, 11u, 0u, 3u, 3u, 11u, 4u, 3u, 3u, 0u};
-        const char r1[10] = {' ', wag ? '}' : '>', '=', '(', '(', '(', '(', '(', eye, mouth};
-        const uint8_t p1[10] = {0u, 11u, 5u, 2u, 2u, 3u, 4u, 3u, 7u, 3u};
-        const char r2[10] = {wag ? ' ' : '~', wag ? '~' : '/', ' ', '`', '-', 'v', '-', '-', '\'', ' '};
-        const uint8_t p2[10] = {11u, 11u, 0u, 5u, 4u, 5u, 4u, 4u, 5u, 0u};
-        write_row(out, 0u, r0, p0, 10u, flip_x);
-        write_row(out, 1u, r1, p1, 10u, flip_x);
-        write_row(out, 2u, r2, p2, 10u, flip_x);
-      } else {
-        out.rows = 3u; out.cols = 8u;
-        const char r0[8] = {wag ? '~' : '\\', ' ', '_', '^', '_', '_', ' ', ' '};
-        const uint8_t p0[8] = {5u, 0u, 3u, 4u, 3u, 3u, 0u, 0u};
-        const char r1[8] = {' ', wag ? '}' : '>', '(', '(', '(', '(', eye, mouth};
-        const uint8_t p1[8] = {0u, 5u, 2u, 2u, 3u, 3u, 7u, 3u};
-        const char r2[8] = {wag ? '~' : '/', ' ', '`', '-', '-', '\'', ' ', ' '};
-        const uint8_t p2[8] = {5u, 0u, 5u, 4u, 4u, 5u, 0u, 0u};
-        write_row(out, 0u, r0, p0, 8u, flip_x);
-        write_row(out, 1u, r1, p1, 8u, flip_x);
-        write_row(out, 2u, r2, p2, 8u, flip_x);
-      }
-      break;
-    }
+/* [8] 河豚 (SR)：奶油黄腹(4) + 暖杏背(2/3) + 棕褐斑(5) + 象牙刺(a) */
+static constexpr uint8_t kPalPuffer[16][3] = {
+    {  0,   0,   0}, { 70,  48,  24}, {222, 166,  72}, {248, 206, 112},
+    {255, 240, 196}, {214, 150,  60}, { 26,  22,  18}, {255, 255, 255},
+    {255, 252, 236}, {244, 196, 110}, {255, 252, 232}, {122,  82,  40},
+    {255, 250, 232}, {255, 255, 255}, {255, 255, 255}, {255, 255, 255},
+};
 
-    case SpeciesId::kClownfish: {
-      if (vis.stage == LifeStage::kFry) {
-        out.rows = 1u; out.cols = 5u;
-        const char r0[5] = {wag ? '}' : '>', '(', '|', eye, mouth};
-        const uint8_t p0[5] = {4u, 2u, 4u, 7u, 3u};
-        write_row(out, 0u, r0, p0, 5u, flip_x);
-      } else if (vis.stage == LifeStage::kElder) {
-        out.rows = 3u; out.cols = 10u;
-        const char r0[10] = {' ', ' ', '_', '_', '^', '_', '_', '_', ' ', ' '};
-        const uint8_t p0[10] = {0u, 0u, 3u, 3u, 4u, 3u, 3u, 4u, 0u, 0u};
-        const char r1[10] = {wag ? '}' : ')', '|', '(', '(', '|', '(', '(', '|', eye, mouth};
-        const uint8_t p1[10] = {4u, 4u, 2u, 2u, 4u, 2u, 2u, 4u, 7u, 3u};
-        const char r2[10] = {' ', ' ', '`', '-', 'v', '-', '-', '\'', ' ', ' '};
-        const uint8_t p2[10] = {0u, 0u, 5u, 2u, 4u, 5u, 2u, 4u, 0u, 0u};
-        write_row(out, 0u, r0, p0, 10u, flip_x);
-        write_row(out, 1u, r1, p1, 10u, flip_x);
-        write_row(out, 2u, r2, p2, 10u, flip_x);
-      } else {
-        out.rows = 3u; out.cols = 8u;
-        const char r0[8] = {' ', ' ', '_', '_', '^', '_', ' ', ' '};
-        const uint8_t p0[8] = {0u, 0u, 3u, 4u, 3u, 4u, 0u, 0u};
-        const char r1[8] = {wag ? '}' : ')', '-', '(', '|', '(', '|', eye, mouth};
-        const uint8_t p1[8] = {4u, 2u, 2u, 4u, 2u, 4u, 7u, 3u};
-        const char r2[8] = {' ', ' ', '`', 'v', '-', '\'', ' ', ' '};
-        const uint8_t p2[8] = {0u, 0u, 5u, 4u, 2u, 4u, 0u, 0u};
-        write_row(out, 0u, r0, p0, 8u, flip_x);
-        write_row(out, 1u, r1, p1, 8u, flip_x);
-        write_row(out, 2u, r2, p2, 8u, flip_x);
-      }
-      break;
-    }
+/* [9] 深海灯笼鱼 (SR)：深海靛紫蓝(2/3/4) + 尖牙(b) + 发光琥珀诱饵(e/f) */
+static constexpr uint8_t kPalLanternFish[16][3] = {
+    {  0,   0,   0}, { 26,  22,  52}, { 44,  40, 112}, { 84,  80, 180},
+    {136, 132, 224}, { 60,  56, 140}, { 24,  20,  40}, {255, 255, 255},
+    {196, 192, 248}, {110, 106, 206}, { 94,  88, 186}, {240, 244, 252},
+    {170, 166, 240}, { 48,  42, 102}, {255, 204,  56}, {255, 248, 186},
+};
 
-    case SpeciesId::kBass: {
-      if (vis.stage == LifeStage::kFry) {
-        out.rows = 1u; out.cols = 5u;
-        const char r0[5] = {wag ? '}' : '>', '=', '(', eye, mouth};
-        const uint8_t p0[5] = {5u, 2u, 3u, 7u, 3u};
-        write_row(out, 0u, r0, p0, 5u, flip_x);
-      } else if (vis.stage == LifeStage::kElder) {
-        out.rows = 3u; out.cols = 11u;
-        const char r0[11] = {' ', ' ', ' ', '_', '^', '^', '^', '_', '_', ' ', ' '};
-        const uint8_t p0[11] = {0u, 0u, 0u, 3u, 5u, 11u, 5u, 3u, 3u, 0u, 0u};
-        const char r1[11] = {wag ? '}' : '>', '=', '=', '(', '=', '=', '=', '=', '(', eye, mouth};
-        const uint8_t p1[11] = {5u, 2u, 2u, 2u, 11u, 11u, 11u, 11u, 3u, 7u, 3u};
-        const char r2[11] = {' ', ' ', ' ', '`', '-', '-', 'v', '-', '\'', ' ', ' '};
-        const uint8_t p2[11] = {0u, 0u, 0u, 4u, 4u, 4u, 5u, 4u, 4u, 0u, 0u};
-        write_row(out, 0u, r0, p0, 11u, flip_x);
-        write_row(out, 1u, r1, p1, 11u, flip_x);
-        write_row(out, 2u, r2, p2, 11u, flip_x);
-      } else {
-        out.rows = 2u; out.cols = 9u;
-        const char r0[9] = {' ', ' ', ' ', '_', '^', '^', '_', ' ', ' '};
-        const uint8_t p0[9] = {0u, 0u, 0u, 3u, 5u, 5u, 3u, 0u, 0u};
-        const char r1[9] = {wag ? '}' : '>', '=', '(', '-', '=', '=', '(', eye, mouth};
-        const uint8_t p1[9] = {5u, 2u, 2u, 11u, 11u, 11u, 3u, 7u, 3u};
-        write_row(out, 0u, r0, p0, 9u, flip_x);
-        write_row(out, 1u, r1, p1, 9u, flip_x);
-      }
-      break;
-    }
+/* [10] 三色锦鲤 (SR)：雪白底(4) + 朱红斑(2/3) + 墨黑斑(5) */
+static constexpr uint8_t kPalKoi[16][3] = {
+    {  0,   0,   0}, { 40,  38,  46}, {222, 226, 234}, {246, 248, 252},
+    {255, 255, 255}, {240, 220, 210}, { 24,  22,  24}, {255, 255, 255},
+    {255, 255, 255}, {252, 236, 232}, {236,  62,  34}, { 34,  32,  38},
+    {255, 255, 255}, {188,  30,  20}, {255, 255, 255}, {255, 255, 255},
+};
 
-    case SpeciesId::kFlyingFish: {
-      const bool spread = vis.wings_spread;
-      if (vis.stage == LifeStage::kFry) {
-        if (!spread) {
-          out.rows = 1u; out.cols = 6u;
-          const char r0[6] = {wag ? '}' : '>', '~', '=', '(', eye, mouth};
-          const uint8_t p0[6] = {10u, 5u, 2u, 4u, 7u, 3u};
-          write_row(out, 0u, r0, p0, 6u, flip_x);
-        } else {
-          out.rows = 2u; out.cols = 6u;
-          const char r0[6] = {' ', ' ', '\\', '=', '\\', ' '};
-          const uint8_t p0[6] = {0u, 0u, 5u, 11u, 10u, 0u};
-          const char r1[6] = {wag ? '}' : '>', '=', '=', '(', eye, mouth};
-          const uint8_t p1[6] = {10u, 2u, 3u, 4u, 7u, 3u};
-          write_row(out, 0u, r0, p0, 6u, flip_x);
-          write_row(out, 1u, r1, p1, 6u, flip_x);
-        }
-      } else if (vis.stage == LifeStage::kElder) {
-        if (!spread) {
-          out.rows = 2u; out.cols = 10u;
-          const char r0[10] = {' ', ' ', '~', '~', '~', '~', '_', '_', ' ', ' '};
-          const uint8_t p0[10] = {0u, 0u, 10u, 11u, 5u, 10u, 3u, 3u, 0u, 0u};
-          const char r1[10] = {wag ? '}' : '>', '=', '=', '=', '(', '=', '=', '(', eye, mouth};
-          const uint8_t p1[10] = {10u, 12u, 2u, 3u, 4u, 11u, 3u, 4u, 7u, 4u};
-          write_row(out, 0u, r0, p0, 10u, flip_x);
-          write_row(out, 1u, r1, p1, 10u, flip_x);
-        } else {
-          out.rows = 3u; out.cols = 10u;
-          const char r0[10] = {' ', ' ', '\\', '=', wag ? '~' : '=', '=', '\\', ' ', ' ', ' '};
-          const uint8_t p0[10] = {0u, 0u, 11u, 10u, 11u, 5u, 10u, 0u, 0u, 0u};
-          const char r1[10] = {wag ? '}' : '>', '=', '=', '=', '(', '=', '=', '(', eye, mouth};
-          const uint8_t p1[10] = {10u, 12u, 2u, 3u, 4u, 11u, 3u, 4u, 7u, 4u};
-          const char r2[10] = {' ', ' ', ' ', ' ', '/', '=', '/', ' ', ' ', ' '};
-          const uint8_t p2[10] = {0u, 0u, 0u, 0u, 10u, 5u, 10u, 0u, 0u, 0u};
-          write_row(out, 0u, r0, p0, 10u, flip_x);
-          write_row(out, 1u, r1, p1, 10u, flip_x);
-          write_row(out, 2u, r2, p2, 10u, flip_x);
-        }
-      } else if (spread) {
-        out.rows = 3u; out.cols = 8u;
-        const char r0[8] = {' ', ' ', '\\', wag ? '~' : '=', '=', '\\', ' ', ' '};
-        const uint8_t p0[8] = {0u, 0u, 10u, 11u, 5u, 10u, 0u, 0u};
-        const char r1[8] = {wag ? '}' : '>', '=', '=', '(', '=', '(', eye, mouth};
-        const uint8_t p1[8] = {10u, 2u, 2u, 4u, 3u, 4u, 7u, 3u};
-        const char r2[8] = {' ', ' ', ' ', '/', '/', ' ', ' ', ' '};
-        const uint8_t p2[8] = {0u, 0u, 0u, 10u, 5u, 0u, 0u, 0u};
-        write_row(out, 0u, r0, p0, 8u, flip_x);
-        write_row(out, 1u, r1, p1, 8u, flip_x);
-        write_row(out, 2u, r2, p2, 8u, flip_x);
-      } else {
-        out.rows = 2u; out.cols = 8u;
-        const char r0[8] = {' ', ' ', '~', '~', '~', '_', ' ', ' '};
-        const uint8_t p0[8] = {0u, 0u, 5u, 10u, 5u, 3u, 0u, 0u};
-        const char r1[8] = {wag ? '}' : '>', '=', '=', '(', '=', '(', eye, mouth};
-        const uint8_t p1[8] = {10u, 2u, 2u, 4u, 3u, 4u, 7u, 3u};
-        write_row(out, 0u, r0, p0, 8u, flip_x);
-        write_row(out, 1u, r1, p1, 8u, flip_x);
-      }
-      break;
-    }
+/* [11] 金龙鱼 (SSR)：赤金鳞光(2/3/4) + 朱红背鳍(5) */
+static constexpr uint8_t kPalDragonFish[16][3] = {
+    {  0,   0,   0}, { 96,  36,  14}, {214, 118,  20}, {250, 186,  46},
+    {255, 232, 130}, {212,  54,  34}, { 26,  18,  12}, {255, 255, 244},
+    {255, 252, 200}, {255, 140,  40}, {255, 206,  62}, {170,  84,  14},
+    {255, 246, 196}, {244, 250, 212}, {255, 255, 255}, {255, 255, 255},
+};
 
-    default:
-      break;
-  }
-}
-
-void draw_glow_fish_strip(const StripRect& sr, int32_t anchor_x_px, int32_t anchor_y_px,
-                          const FishVisual& vis, uint32_t tick, bool be, uint16_t* dst) {
-  constexpr int32_t kScale  = 2;
-  constexpr int32_t kCols   = 7;
-  constexpr int32_t kRows   = 9;
-  constexpr int32_t kCharW  = kCols * kScale; // 14 px
-  constexpr int32_t kCharH  = kRows * kScale; // 18 px
-  constexpr int32_t kPitch  = 13;             // 92 x 18 px total
-  constexpr int32_t kTotalW = 6 * kPitch + kCharW;
-
-  const int32_t x0 = anchor_x_px - (kTotalW / 2);
-  const int32_t y0 = anchor_y_px - (kCharH / 2);
-  const int32_t wave_pad = (vis.wave_amp > 0u) ? (static_cast<int32_t>(vis.wave_amp) + 5) : 3;
-
-  if (y0 + kCharH + wave_pad < sr.y0_px || y0 - wave_pad >= sr.y0_px + sr.strip_h_px) {
-    return;
-  }
-
-  const bool facing_right = (vis.facing_x >= 0);
-  const char eye = vis.blinking ? '-' : 'o';
-  const char glyphs[7] = {
-      facing_right ? '>' : '<',
-      facing_right ? '<' : eye,
-      facing_right ? '(' : ')',
-      facing_right ? '(' : ')',
-      facing_right ? '(' : ')',
-      facing_right ? eye : '>',
-      facing_right ? '>' : '<',
-  };
-
-  int32_t seg_dy[7]{};
-  if (vis.wave_amp > 0u) {
-    static constexpr int32_t kEnvQ4[7] = {5, 9, 14, 18, 20, 18, 16};
-    const int32_t amp = static_cast<int32_t>(vis.wave_amp);
-    const int32_t base_ph = static_cast<int32_t>(vis.wave_phase);
-    for (int32_t gi = 0; gi < 7; ++gi) {
-      const int32_t dist = facing_right ? (6 - gi) : gi;
-      const int32_t ph = (base_ph - dist * 9) & 63;
-      const int32_t raw = amp * kEnvQ4[dist] * static_cast<int32_t>(sin64_q8(ph));
-      seg_dy[gi] = (raw >= 0) ? ((raw + 2048) >> 12) : -(((-raw) + 2048) >> 12);
-    }
-  }
-
-  const size_t breath_idx = static_cast<size_t>((tick / 10u) % 12u);
-  const Rgb8 orth = kOrthHalo[breath_idx];
-  const Rgb8 diag = kDiagHalo[breath_idx];
-
-  const uint16_t col_core = pack_rgb565(72, 248, 255, be);
-  const uint16_t col_hi   = pack_rgb565(184, 255, 255, be);
-  const uint16_t col_eye  = pack_rgb565(120, 248, 255, be);
-
-  // Pass 1: Soft 1px Gamma-2.2 bloom halo
-  for (int32_t gi = 0; gi < 7; ++gi) {
-    const Glyph7x9 g = glow_glyph_7x9(glyphs[gi]);
-    const int32_t gx0 = x0 + gi * kPitch;
-    const int32_t gy0 = y0 + seg_dy[gi];
-    for (int32_t r = 0; r < kRows; ++r) {
-      const uint8_t row_bits = g.rows[r];
-      if (row_bits == 0u) continue;
-      for (int32_t c = 0; c < kCols; ++c) {
-        if ((row_bits & (0x40u >> c)) == 0u) continue;
-        const int32_t bx = gx0 + c * kScale;
-        const int32_t by = gy0 + r * kScale;
-        plot_additive_clip(sr, dst, bx - 1, by - 1, diag.r, diag.g, diag.b, be);
-        plot_additive_clip(sr, dst, bx + 2, by - 1, diag.r, diag.g, diag.b, be);
-        plot_additive_clip(sr, dst, bx - 1, by + 2, diag.r, diag.g, diag.b, be);
-        plot_additive_clip(sr, dst, bx + 2, by + 2, diag.r, diag.g, diag.b, be);
-        plot_additive_clip(sr, dst, bx,     by - 1, orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx + 1, by - 1, orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx,     by + 2, orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx + 1, by + 2, orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx - 1, by,     orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx - 1, by + 1, orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx + 2, by,     orth.r, orth.g, orth.b, be);
-        plot_additive_clip(sr, dst, bx + 2, by + 1, orth.r, orth.g, orth.b, be);
-      }
-    }
-  }
-
-  // Pass 2: Crisp luminous ice-cyan core
-  for (int32_t gi = 0; gi < 7; ++gi) {
-    const bool is_eye = (facing_right && gi == 5) || (!facing_right && gi == 1);
-    const Glyph7x9 g = glow_glyph_7x9(glyphs[gi]);
-    const int32_t gx0 = x0 + gi * kPitch;
-    const int32_t gy0 = y0 + seg_dy[gi];
-    const uint16_t main_c = is_eye ? col_eye : col_core;
-    for (int32_t r = 0; r < kRows; ++r) {
-      const uint8_t row_bits = g.rows[r];
-      if (row_bits == 0u) continue;
-      for (int32_t c = 0; c < kCols; ++c) {
-        if ((row_bits & (0x40u >> c)) == 0u) continue;
-        const int32_t bx = gx0 + c * kScale;
-        const int32_t by = gy0 + r * kScale;
-        plot_clip(sr, dst, bx,     by,     ((r == 3 || r == 4) && !is_eye) ? col_hi : main_c);
-        plot_clip(sr, dst, bx + 1, by,     main_c);
-        plot_clip(sr, dst, bx,     by + 1, main_c);
-        plot_clip(sr, dst, bx + 1, by + 1, ((r == 4 || r == 5) && !is_eye) ? col_hi : main_c);
-      }
-    }
-  }
-}
-
-} // namespace
+/* [12] 海龟 (SR)：壳绿四级(2/3/4) + 盾缝墨绿(5) + 缘盾暖黄(a/b) + 皮肤青绿(c/d) + 腹甲米黄(9) */
+static constexpr uint8_t kPalSeaTurtle[16][3] = {
+    {  0,   0,   0}, { 22,  50,  32}, { 40, 104,  58}, { 70, 150,  78},
+    {120, 196,  96}, { 30,  80,  50}, { 24,  28,  22}, {255, 255, 255},
+    {210, 240, 160}, { 90, 170, 110}, {226, 190,  84}, {186, 136,  46},
+    {246, 232, 180}, {124, 208, 112}, {255, 255, 255}, {255, 255, 255},
+};
 
 void bake_all_species_palettes(bool big_endian,
                                uint16_t out[static_cast<size_t>(SpeciesId::kCount)][16]) {
   const uint8_t (*const kSrc[static_cast<size_t>(SpeciesId::kCount)])[3] = {
-      kPalGlow, kPalGoldfish, kPalClownfish, kPalBass, kPalFlyingFish,
+      kPalGlow,       kPalGoldfish,  kPalClownfish, kPalBass,
+      kPalFlyingFish, kPalGuppy,     kPalBlueTang,  kPalAngelfish,
+      kPalPuffer,     kPalLanternFish, kPalKoi,     kPalDragonFish,
+      kPalSeaTurtle,
   };
   for (size_t s = 0u; s < static_cast<size_t>(SpeciesId::kCount); ++s) {
     out[s][0] = 0u;
@@ -395,6 +130,7 @@ void bake_all_species_palettes(bool big_endian,
       uint8_t r = kSrc[s][i][0];
       uint8_t g = kSrc[s][i][1];
       uint8_t b = kSrc[s][i][2];
+      // 过暗的颜色抬到深藏青：棱镜柜里纯黑会「隐形」，深藏青保留轮廓感
       if (r < 24u && g < 24u && b < 24u) {
         r = 36u; g = 42u; b = 56u;
       }
@@ -403,79 +139,50 @@ void bake_all_species_palettes(bool big_endian,
   }
 }
 
+/* ========================================================================== */
+/* 脏矩形半宽高：按精灵尺寸 + 摆尾/光环余量计算，供增量刷新使用               */
+/* ========================================================================== */
+
 DirtyHalfExtents fish_dirty_extents(const FishVisual& vis) {
-  if (vis.species == SpeciesId::kGlowFish) {
-    return DirtyHalfExtents{52, 22, 22};
-  }
-  FishVisual probe = vis;
-  if (vis.species == SpeciesId::kFlyingFish) probe.wings_spread = true;
-  AsciiCanvas cv{};
-  build_ascii_species(probe, cv);
-  const int32_t total_w = static_cast<int32_t>(cv.cols) * kAsciiPitchX;
-  const int32_t total_h = static_cast<int32_t>(cv.rows) * kAsciiPitchY;
-  constexpr int32_t kWavePad = 6;
-  return DirtyHalfExtents{
-      (total_w >> 1) + 4,
-      (total_h >> 1) + kWavePad + 2,
-      (total_h >> 1) + kWavePad + 2,
-  };
+  const FishSprite* spr = get_species_sprite(vis.species, vis.stage,
+                                             vis.wings_spread);
+  const bool big_glow = (vis.species == SpeciesId::kGlowFish) ||
+                        (vis.species == SpeciesId::kDragonFish);
+  const bool small_glow = (vis.species == SpeciesId::kLanternFish);
+  const int32_t pad_x = big_glow ? 8 : (small_glow ? 8 : 6);
+  const int32_t pad_y = big_glow ? 8 : (small_glow ? 9 : 7);
+  const int32_t hw = (static_cast<int32_t>(spr->w) / 2) + pad_x;
+  const int32_t hh = (static_cast<int32_t>(spr->h) / 2) + pad_y;
+  return DirtyHalfExtents{hw, hh, hh};
 }
+
+/* ========================================================================== */
+/* 鱼绘制：传说鱼自带全身呼吸光环，灯笼鱼带诱饵暖光，其余纯精灵 blit           */
+/* ========================================================================== */
 
 void draw_fish_strip(const StripRect& sr, int32_t anchor_x_px, int32_t anchor_y_px,
                      const FishVisual& vis, const uint16_t species_pal[16],
                      uint32_t tick, bool big_endian, uint16_t* dst) {
+  const FishSprite* spr = get_species_sprite(vis.species, vis.stage,
+                                             vis.wings_spread);
+  const bool flip_x = (vis.facing_x < 0);
   if (vis.species == SpeciesId::kGlowFish) {
-    draw_glow_fish_strip(sr, anchor_x_px, anchor_y_px, vis, tick, big_endian, dst);
-    return;
+    blit_fish_halo(sr, dst, *spr, anchor_x_px, anchor_y_px, flip_x,
+                   vis.wave_phase, vis.wave_amp, tick, HaloTone::kCyan, big_endian);
+  } else if (vis.species == SpeciesId::kDragonFish) {
+    blit_fish_halo(sr, dst, *spr, anchor_x_px, anchor_y_px, flip_x,
+                   vis.wave_phase, vis.wave_amp, tick, HaloTone::kGold, big_endian);
+  } else if (vis.species == SpeciesId::kLanternFish) {
+    blit_lantern_lure_glow(sr, dst, *spr, anchor_x_px, anchor_y_px, flip_x,
+                           vis.wave_phase, vis.wave_amp, tick, big_endian);
   }
-
-  AsciiCanvas cv{};
-  build_ascii_species(vis, cv);
-  if (cv.rows == 0u || cv.cols == 0u) return;
-
-  const int32_t total_w = static_cast<int32_t>(cv.cols) * kAsciiPitchX;
-  const int32_t total_h = static_cast<int32_t>(cv.rows) * kAsciiPitchY;
-  const int32_t x0 = anchor_x_px - (total_w / 2);
-  const int32_t y0 = anchor_y_px - (total_h / 2);
-  const int32_t wave_pad = (vis.wave_amp > 0u) ? (static_cast<int32_t>(vis.wave_amp) + 2) : 0;
-
-  if (y0 + total_h + wave_pad <= sr.y0_px || y0 - wave_pad >= sr.y0_px + sr.strip_h_px) {
-    return;
-  }
-
-  int8_t col_dy[12]{};
-  if (vis.wave_amp > 0u && cv.cols > 1u) {
-    const bool flip_x = (vis.facing_x < 0);
-    const int32_t amp = min_i32(static_cast<int32_t>(vis.wave_amp), 3);
-    const int32_t base_ph = static_cast<int32_t>(vis.wave_phase);
-    const int32_t max_d = static_cast<int32_t>(cv.cols - 1u);
-    for (uint8_t c = 0u; c < cv.cols; ++c) {
-      const int32_t dist = flip_x ? static_cast<int32_t>(c) : (max_d - static_cast<int32_t>(c));
-      const int32_t env_q4 = 4 + (dist * 14) / max_d;
-      const int32_t ph = (base_ph - dist * 8) & 63;
-      const int32_t raw = amp * env_q4 * static_cast<int32_t>(sin64_q8(ph));
-      const int32_t dy = (raw >= 0) ? ((raw + 2048) >> 12) : -(((-raw) + 2048) >> 12);
-      col_dy[c] = clamp_i8(dy, -3, 3);
-    }
-  }
-
-  const uint16_t fallback_c = pack_rgb565(220, 240, 255, big_endian);
-  for (uint8_t r = 0u; r < cv.rows; ++r) {
-    const int32_t gy = y0 + static_cast<int32_t>(r) * kAsciiPitchY;
-    if (gy + kAsciiPitchY + wave_pad <= sr.y0_px ||
-        gy - wave_pad >= sr.y0_px + sr.strip_h_px) {
-      continue;
-    }
-    for (uint8_t c = 0u; c < cv.cols; ++c) {
-      const char ch = cv.ch[r][c];
-      if (ch == ' ' || ch == '\0') continue;
-      const uint8_t pi = cv.pal[r][c] & 0x0Fu;
-      const uint16_t col = (pi != 0u) ? species_pal[pi] : fallback_c;
-      draw_glyph_5x7(sr, dst, x0 + static_cast<int32_t>(c) * kAsciiPitchX,
-                     gy + static_cast<int32_t>(col_dy[c]), ch, kAsciiScale, col);
-    }
-  }
+  blit_fish_sprite(sr, dst, *spr, species_pal, anchor_x_px, anchor_y_px, flip_x,
+                   vis.wave_phase, vis.wave_amp, vis.blinking, big_endian);
 }
+
+/* ========================================================================== */
+/* 发光泡泡：3 档像素圆环 + 1px 加法辉光                                      */
+/* ========================================================================== */
 
 void draw_glow_bubble(const StripRect& sr, int32_t cx_px, int32_t cy_px,
                       uint8_t size_tier, bool big_endian, uint16_t* dst) {
@@ -543,6 +250,10 @@ void draw_glow_bubble(const StripRect& sr, int32_t cx_px, int32_t cy_px,
     }
   }
 }
+
+/* ========================================================================== */
+/* *munch* 进食浮字：5x7 字形 + 加法辉光渐隐                                  */
+/* ========================================================================== */
 
 void draw_munch_popup(const StripRect& sr, int32_t cx_px, int32_t cy_px,
                       uint8_t life_rem, bool big_endian, uint16_t* dst) {

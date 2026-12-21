@@ -46,6 +46,10 @@ typedef struct {
     uint16_t last_strips;       ///< Strip count submitted in most recent frame
     uint32_t last_dma_wait_us;  ///< Cumulative CPU time waiting on DMA in last frame (us)
     uint32_t last_frame_us;     ///< Elapsed duration of last frame (us)
+    uint32_t max_frame_us;      ///< Peak completed frame duration since init (us)
+    uint32_t dma_timeouts;      ///< Count of `dma_sem` wait timeouts
+    uint32_t draw_errors;       ///< Count of failed `esp_lcd_panel_draw_bitmap()` calls
+    bool     dma_inflight;      ///< True while an async SPI DMA strip transfer is pending
 } af_display_stats_t;
 
 /**
@@ -90,6 +94,26 @@ esp_err_t af_display_deinit(void);
  * @return True if initialized; false otherwise.
  */
 bool af_display_is_ready(void);
+
+/**
+ * @brief Return the CPU core where the SPI2 interrupt (DMA completion callback) runs.
+ *
+ * The SPI ISR is registered on the core that attaches the first device during
+ * `af_display_init()` (the bus config keeps the default `ESP_INTR_CPU_AFFINITY_AUTO`).
+ * The value is captured right there, so it is always the real ISR core.
+ *
+ * IMPORTANT: every task that drives the panel MUST be pinned to this core.
+ * ESP-IDF v5.5's `spi_bus_lock` has a lost-wake-up race when the rendering task runs on a
+ * different core than the SPI ISR. The task is woken by the DMA-done callback and immediately
+ * re-acquires the bus inside `esp_lcd_panel_io_tx_color()`. If that lands in the tail of the
+ * same ISR invocation (after `bg_check_dev_acq`, before `clear_pend_core`), the LOCK bit is
+ * left set while `bg_exit_core()` sees no acquiring device and exits without resuming the
+ * task: the frame loop freezes forever and no watchdog fires. On a single core the ISR and
+ * the task can never interleave, so the race cannot happen.
+ *
+ * @return Core index (0 on single-core targets such as ESP32-C3).
+ */
+int af_display_get_isr_core(void);
 
 /**
  * @brief Copy active display geometry into caller-supplied struct.
