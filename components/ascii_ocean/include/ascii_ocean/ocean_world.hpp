@@ -5,7 +5,8 @@
  * Self-contained open-source engine featuring:
  *   - Pure `#000000` prism-transparent background + luminous seabed gravel (`. : , o @`)
  *   - 10 columns of dynamic swaying & trimmable ASCII kelp
- *   - Iconic luminous glowing cyan `><(((o>` fish + 4 multi-stage ASCII fish species
+ *   - 13 fish species drawn as 16-color pixel sprites (39 sprites across 3 life stages,
+ *     plus the puffer "puffed" and flying fish "wings spread" poses)
  *   - Schooling, kelp sheltering, startle dash, mouth-anchored foraging, bubble bursts,
  *     and sporadic luminous `*munch*` popups
  *   - Incremental dirty-strip + dirty-column-span ping-pong DMA rendering
@@ -141,7 +142,7 @@ class AsciiOceanWorld {
                     bool force_full = false);
 
   /**
-   * @brief Spawn an ASCII fish at `(x_px, y_px)` (pass `-1` for automatic open water).
+   * @brief Spawn a fish at `(x_px, y_px)` (pass `-1` for automatic open water).
    * @return True if spawned; false if fish pool is full.
    */
   bool spawn_fish(SpeciesId species, LifeStage stage,

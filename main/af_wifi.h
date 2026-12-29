@@ -2,7 +2,7 @@
  * @file af_wifi.h
  * @brief 可选编译的 WiFi STA + Web 投喂 API 模块对外接口（实现见 af_wifi.c）。
  *
- * 编译开关在 menuconfig：ASCII Fish Configuration → "Enable WiFi and web feed API"。
+ * 编译开关在 menuconfig：Prism Fish Configuration → "Enable WiFi and web feed API"。
  * 关闭时本头文件提供同名的空操作内联桩函数，上层代码无需任何 #if 判断即可统一调用。
  *
  * 线程模型（为什么不是 HTTP 线程直接操作引擎）：
@@ -70,8 +70,8 @@ typedef struct {
  *
  * 凭据读取优先级：NVS（串口 wifi 命令或网页 POST /api/wifi 写入）>
  * menuconfig 编译期值。两处都没有 → 自动进入配网模式：开热点
- * "ASCII-Fish-Setup"，手机连接后自动弹出配网页（扫描选 SSID + 输密码）。
- * 拿到 IP 后可通过 http://ascii-fish.local 访问（mDNS）；STA 连续失败
+ * "Prism-Fish-Setup"，手机连接后自动弹出配网页（扫描选 SSID + 输密码）。
+ * 拿到 IP 后可通过 http://prism-fish.local 访问（mDNS）；STA 连续失败
  * 5 次会自动重开配网热点。
  *
  * @return ESP_OK 成功启动（含进入配网模式的正常状态）。

@@ -1,4 +1,4 @@
-# ASCII-Fish
+# 	Prism-Fish
 
 > **ESP32-S3 / ESP32-C3 + 1.3" 240×240 IPS (`ST7789V`) + 45° 分光棱镜 · 开源纯整数像素水族箱固件**  
 > **Open-source pure-integer, zero-heap pixel aquarium firmware for ESP32 + 45° beam-splitter prism cubes, with BLE / WeChat Mini Program / Web control.**
@@ -9,7 +9,7 @@
 ![Math](https://img.shields.io/badge/Float-0%20(Pure%20Int)-8B5CF6?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
 
-![ASCII-Fish 像素鱼总览](docs/fish_showcase_all.png)
+![Prism-Fish 像素鱼总览](docs/fish_showcase_all.png)
 
 <p align="center"><sub>13 种鱼 · 39 张点阵精灵（4× 放大），由固件源码 <code>components/ascii_ocean/src/fish_sprites.cpp</code> 直接渲染</sub></p>
 
@@ -24,7 +24,7 @@
 - **三种控制通道**（共用同一套引擎接口，行为一致）：
   - USB 串口 CLI（`feed` / `addfish` / `swap` / `scene` 等 20+ 指令）
   - BLE（NimBLE GATT，JSON 指令 + 状态 Notify），配套微信小程序
-  - WiFi + Web API + mDNS `http://ascii-fish.local`，无凭据时自动开热点 `ASCII-Fish-Setup` 弹出配网页（默认关闭，见[配置](#编译配置--menuconfig)）
+  - WiFi + Web API + mDNS `http://prism-fish.local`，无凭据时自动开热点 `Prism-Fish-Setup` 弹出配网页（默认关闭，见[配置](#编译配置--menuconfig)）
 - **45° 分光棱镜光学特调**：全屏纯黑 `#000000` 背景在棱镜中完全透光隐形；内置低压 `1.3" IPS ST7789V` 校准寄存器表（`VCOM=0x20`、`VRHS=0x0B`、Gamma 2.2、`CACE=0x00`），8 档方向预设实时切换并记忆。
 - **零堆分配 · 零浮点 · 零 OS 依赖的引擎**：`components/ascii_ocean` 与 `components/xmas_scene` 不含任何 ESP-IDF / RTOS 头文件，不调用 `new` / `malloc`，不使用 `float` / `double`（`-Wdouble-promotion -Wfloat-conversion -Werror` 把关）。鱼缸引擎对象仅 **2,744 B**，可移植到任意 MCU、RP2040 或桌面端。
 - **低带宽刷新**：16 px 条带乒乓双缓冲 SPI DMA（40 MHz）+ 增量脏条带/脏列裁剪，主循环按 33 ms 周期运行（约 30 FPS）。
@@ -80,8 +80,8 @@ LCD 出射光为线偏振光，以 45° 射向分光镜斜面时容易触发布�
 . ~/esp/esp-idf/export.sh
 
 # 2) 克隆
-git clone https://github.com/ByCoCandy/ASCII-Fish.git
-cd ASCII-Fish
+git clone https://github.com/<你的账号>/Prism-Fish.git
+cd Prism-Fish
 
 # 3) 编译：两种芯片各用独立的构建目录与 sdkconfig，互不干扰
 ./build_dual.sh          # S3 + C3
@@ -93,9 +93,9 @@ cd ASCII-Fish
 
 | 产物 | 内容 | 烧录地址 |
 | :--- | :--- | :--- |
-| `dist/ascii-fish-esp32s3.bin` | App 固件 | `0x10000` |
-| `dist/ascii-fish-esp32s3-merged.bin` | bootloader + 分区表 + App 合并镜像 | `0x0` |
-| `dist/ascii-fish-esp32c3.bin` / `-merged.bin` | ESP32-C3 版本，同上 | 同上 |
+| `dist/prism-fish-esp32s3.bin` | App 固件 | `0x10000` |
+| `dist/prism-fish-esp32s3-merged.bin` | bootloader + 分区表 + App 合并镜像 | `0x0` |
+| `dist/prism-fish-esp32c3.bin` / `-merged.bin` | ESP32-C3 版本，同上 | 同上 |
 
 ### 烧录
 
@@ -106,11 +106,11 @@ idf.py -B build-c3 -p /dev/ttyACM0       flash monitor     # ESP32-C3
 
 # 方式 B：esptool 只更新 App —— 保留 NVS（鱼缸存档、WiFi 凭据、方向与场景）
 python -m esptool --chip esp32s3 -p /dev/cu.usbmodem1101 -b 460800 \
-    write_flash 0x10000 dist/ascii-fish-esp32s3.bin
+    write_flash 0x10000 dist/prism-fish-esp32s3.bin
 
 # 方式 C：合并镜像整片烧录（适合烧录器 / 恢复出厂）
 python -m esptool --chip esp32s3 -p /dev/cu.usbmodem1101 -b 460800 \
-    write_flash 0x0 dist/ascii-fish-esp32s3-merged.bin
+    write_flash 0x0 dist/prism-fish-esp32s3-merged.bin
 ```
 
 > **注意**：合并镜像从 `0x0` 连续写到 App 末尾，会连带擦除其中的 NVS 分区（鱼缸存档、WiFi 凭据、方向/场景设置全部回到出厂）。日常升级请用方式 A 或 B。  
@@ -124,12 +124,12 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-如果使用 **WSL 编译 + Windows 烧录**：`bash build.sh <你的Windows用户名>` 会把整片 4MB 合并镜像 `main.bin` 与 App 镜像 `ascii-fish.bin` 输出到 Windows 桌面目录。
+如果使用 **WSL 编译 + Windows 烧录**：`bash build.sh <你的Windows用户名>` 会把整片 4MB 合并镜像 `main.bin` 与 App 镜像 `prism-fish.bin` 输出到 Windows 桌面目录。
 
 ### 编译配置 · menuconfig
 
 ```bash
-idf.py -B build-s3 menuconfig      # 进入 "ASCII Fish Configuration"
+idf.py -B build-s3 menuconfig      # 进入 "Prism Fish Configuration"
 ```
 
 | 选项 | 默认 | 说明 |
@@ -200,7 +200,7 @@ idf.py -B build-s3 menuconfig      # 进入 "ASCII Fish Configuration"
 
 ### BLE · 微信小程序
 
-BLE 为外设角色，广播名 `ASCII-Fish-XXXX`（后四位取自 MAC），断连后自动重新广播。
+BLE 为外设角色，广播名 `Prism-Fish-XXXX`（后四位取自 MAC），断连后自动重新广播。
 
 | 特征 | UUID | 属性 |
 | :--- | :--- | :--- |
@@ -250,7 +250,7 @@ STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推�
 
 1. 用微信开发者工具「导入项目」选择 `miniprogram/` 目录。
 2. 真机预览（BLE 需要在真实手机上运行，开发者工具模拟器不支持）。
-3. 首页「搜索设备」→ 选择 `ASCII-Fish-xxxx` 连接。
+3. 首页「搜索设备」→ 选择 `Prism-Fish-xxxx` 连接。
 
 功能：场景切换、投喂（1~10 粒）、烟花连发、随机加一条（含稀有度与鱼种图鉴）、我的鱼群、满缸替换确认、水草修剪与自动生长、运行状态。`miniprogram/images/fish/` 下的 `fish-<物种>-<阶段>.png` 由固件同款点阵与调色板导出。
 
@@ -260,9 +260,9 @@ STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推�
 
 需开启 `CONFIG_AF_WIFI_ENABLE=y`。固件按以下顺序取 WiFi 凭据：NVS（串口 `wifi` 命令或网页 `POST /api/wifi` 写入）> menuconfig 编译期值 > 都没有则自动进入配网模式。
 
-**配网模式**：设备开放热点 `ASCII-Fish-Setup`，手机连上后自动弹出配网页（通配 DNS + 302 跳转，也可手动访问 `http://192.168.4.1`），扫描选择 SSID 并输入密码即可，无需接电脑或重烧固件。STA 连续失败 5 次（密码错误 / 路由器掉线）会自动重开配网热点。
+**配网模式**：设备开放热点 `Prism-Fish-Setup`，手机连上后自动弹出配网页（通配 DNS + 302 跳转，也可手动访问 `http://192.168.4.1`），扫描选择 SSID 并输入密码即可，无需接电脑或重烧固件。STA 连续失败 5 次（密码错误 / 路由器掉线）会自动重开配网热点。
 
-联网后可通过 `http://<设备IP>` 或 mDNS 地址 `http://ascii-fish.local` 访问，内置控制页可切换场景与投喂。所有接口允许跨域（CORS）：
+联网后可通过 `http://<设备IP>` 或 mDNS 地址 `http://prism-fish.local` 访问，内置控制页可切换场景与投喂。所有接口允许跨域（CORS）：
 
 | 接口 | 方法 | 说明 |
 | :--- | :--- | :--- |
@@ -275,9 +275,9 @@ STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推�
 | `/api/scan` | GET | 配网模式下扫描附近 WiFi（按 RSSI 降序，最多 15 个） |
 
 ```bash
-curl "http://ascii-fish.local/api/status"
-curl "http://ascii-fish.local/api/feed?count=5"
-curl -X POST "http://ascii-fish.local/api/scene?scene=xmas"
+curl "http://prism-fish.local/api/status"
+curl "http://prism-fish.local/api/feed?count=5"
+curl -X POST "http://prism-fish.local/api/scene?scene=xmas"
 ```
 
 ---
@@ -285,7 +285,7 @@ curl -X POST "http://ascii-fish.local/api/scene?scene=xmas"
 ## 项目结构 · Project Layout
 
 ```text
-ASCII-Fish/
+Prism-Fish/
 ├── components/
 │   ├── af_display/            # 纯 C · ST7789V 240x240 条带 DMA 驱动
 │   │   ├── include/
@@ -381,4 +381,4 @@ ESP-IDF `v5.5.4`，默认配置（串口 CLI 与 BLE 开启、WiFi 关闭），�
 
 ## License
 
-本项目采用 [MIT License](LICENSE) 开源，基于 [ByCoCandy/ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish) 持续开发。欢迎 Fork、二次开发与移植到更多有趣的屏幕和棱镜硬件上。
+本项目原名 ASCII-Fish，在鱼群由字符画改为像素点阵后更名为 Prism-Fish，基于 [ByCoCandy/ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish) 持续开发而来。代码中的 `af_` 前缀、`ascii_ocean` 组件名与 NVS 命名空间沿用旧名，以保证已有设备的存档在升级后仍能读取。欢迎 Fork、二次开发与移植到更多有趣的屏幕和棱镜硬件上。

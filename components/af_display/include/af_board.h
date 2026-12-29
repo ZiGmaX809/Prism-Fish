@@ -1,6 +1,6 @@
 /**
  * @file af_board.h
- * @brief Hardware pinout, display geometry, and prism orientation constants for ascii-fish.
+ * @brief Hardware pinout, display geometry, and prism orientation constants for prism-fish.
  *
  * Verified against ESP32-C3 SuperMini + 1.3" 240x240 IPS (`ST7789V`) mounted inside
  * a 45-degree optical beam-splitter prism cube (`AF_ORIENT_ROT_90` default).
@@ -29,8 +29,8 @@ typedef enum {
     AF_ORIENT_ROT_180    = 0,  ///< 180-deg inverted mount (MX=1, MY=1, MV=0, gap=0,80)
     AF_ORIENT_PRISM_Y    = 1,  ///< Vertical prism mirror (MX=0, MY=1, MV=0, gap=0,80)
     AF_ORIENT_PRISM_X    = 2,  ///< Horizontal mirror (MX=1, MY=0, MV=0, gap=0,0)
-    AF_ORIENT_NORMAL     = 3,  ///< Direct view without flip (MX=0, MY=0, MV=0, gap=0,0)
-    AF_ORIENT_ROT_90     = 4,  ///< Default 90-deg CW mount (MX=1, MY=0, MV=1, gap=0,0)
+    AF_ORIENT_NORMAL     = 3,  ///< Default direct view without flip (MX=0, MY=0, MV=0, gap=0,0)
+    AF_ORIENT_ROT_90     = 4,  ///< 90-deg CW mount (MX=1, MY=0, MV=1, gap=0,0)
     AF_ORIENT_ROT_270    = 5,  ///< 270-deg CW mount (MX=0, MY=1, MV=1, gap=80,0)
     AF_ORIENT_PRISM_90_Y = 6,  ///< 90-deg CW + vertical mirror (MX=0, MY=0, MV=1, gap=0,0)
     AF_ORIENT_PRISM_90_X = 7,  ///< 90-deg CW + horizontal mirror (MX=1, MY=1, MV=1, gap=80,0)
@@ -38,7 +38,7 @@ typedef enum {
 } af_orient_e;
 
 #ifndef AF_ORIENT_DEFAULT
-#define AF_ORIENT_DEFAULT           AF_ORIENT_ROT_90    ///< Default 90-deg CW prism orientation
+#define AF_ORIENT_DEFAULT           AF_ORIENT_NORMAL    ///< Default orientation (0-deg direct view)
 #endif
 
 /* ========================================================================== */

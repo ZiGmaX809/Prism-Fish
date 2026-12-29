@@ -240,7 +240,7 @@ class DirtyTracker {
 };
 
 /**
- * @brief Visual state snapshot for rendering one ASCII fish cleanly without coupling to AI.
+ * @brief Visual state snapshot for rendering one fish cleanly without coupling to AI.
  */
 struct FishVisual {
   SpeciesId species      = SpeciesId::kGlowFish;

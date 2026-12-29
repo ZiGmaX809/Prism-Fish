@@ -1,4 +1,4 @@
-menu "ASCII Fish Configuration"
+menu "Prism Fish Configuration"
 
 config AF_DEBUG_SERIAL
     bool "Enable USB Serial JTAG logs and interactive demo CLI"
@@ -21,7 +21,7 @@ config AF_WIFI_ENABLE
     help
         Connects to the configured access point and serves an HTTP API for
         feeding over the LAN: GET/POST /api/feed, GET /api/status, plus a
-        minimal built-in page at /. Also advertises http://ascii-fish.local
+        minimal built-in page at /. Also advertises http://prism-fish.local
         via mDNS. Leave SSID empty to run without WiFi (default).
 
 config AF_WIFI_SSID

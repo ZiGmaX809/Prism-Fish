@@ -152,6 +152,78 @@ static bool handle_fish_json_cmd(const char *cmd_name, const char *json)
     return false;
 }
 
+/* ---------- 卜卜乐园指令（添加/移除吉祥物 / 动作模式 / 一键触发 / 恢复默认 / 查询） ---------- */
+
+static bool handle_bubu_json_cmd(const char *cmd_name, const char *json)
+{
+    if (strcmp(cmd_name, "bubu_add") == 0) {
+        int kind = -1;
+        if (!parse_json_int(json, "kind", &kind)) {
+            (void)parse_json_int(json, "k", &kind);
+        }
+        if (kind >= 0 && kind <= 4) {
+            af_ble_cmd_t cmd = {
+                .type     = AF_BLE_CMD_BUBU_ADD,
+                .bubu_arg = (uint8_t)kind,
+            };
+            af_ble_enqueue_cmd(&cmd);
+        }
+        return true;
+    }
+    if (strcmp(cmd_name, "bubu_del") == 0) {
+        int idx = -1;
+        if (!parse_json_int(json, "idx", &idx)) {
+            (void)parse_json_int(json, "i", &idx);
+        }
+        if (idx >= 0 && idx < (int)AF_BLE_BUBU_LIST_MAX) {
+            af_ble_cmd_t cmd = {
+                .type     = AF_BLE_CMD_BUBU_DEL,
+                .bubu_arg = (uint8_t)idx,
+            };
+            af_ble_enqueue_cmd(&cmd);
+        }
+        return true;
+    }
+    if (strcmp(cmd_name, "bubu_mode") == 0) {
+        int mode = -1;
+        if (!parse_json_int(json, "mode", &mode)) {
+            (void)parse_json_int(json, "m", &mode);
+        }
+        if (mode >= 0 && mode <= 4) {
+            af_ble_cmd_t cmd = {
+                .type     = AF_BLE_CMD_BUBU_MODE,
+                .bubu_arg = (uint8_t)mode,
+            };
+            af_ble_enqueue_cmd(&cmd);
+        }
+        return true;
+    }
+    if (strcmp(cmd_name, "bubu_act") == 0) {
+        int act = 3;
+        if (!parse_json_int(json, "act", &act)) {
+            (void)parse_json_int(json, "a", &act);
+        }
+        if (act >= 1 && act <= 3) {
+            af_ble_cmd_t cmd = {
+                .type     = AF_BLE_CMD_BUBU_ACT,
+                .bubu_arg = (uint8_t)act,
+            };
+            af_ble_enqueue_cmd(&cmd);
+        }
+        return true;
+    }
+    if (strcmp(cmd_name, "bubu_reset") == 0) {
+        af_ble_cmd_t cmd = { .type = AF_BLE_CMD_BUBU_RESET };
+        af_ble_enqueue_cmd(&cmd);
+        return true;
+    }
+    if (strcmp(cmd_name, "bubu") == 0) {
+        af_ble_request_bubu_state();
+        return true;
+    }
+    return false;
+}
+
 void af_ble_cmd_handle(const char *raw, size_t len)
 {
     char buf[AF_BLE_CMD_BUF_MAX];
@@ -184,6 +256,11 @@ void af_ble_cmd_handle(const char *raw, size_t len)
     }
     if (strcmp(s, "xmas") == 0) {
         af_ble_cmd_t cmd = { .type = AF_BLE_CMD_SCENE, .x = 0, .y = 0, .count = 0, .scene = 1 };
+        af_ble_enqueue_cmd(&cmd);
+        return;
+    }
+    if (strcmp(s, "bubu") == 0) {
+        af_ble_cmd_t cmd = { .type = AF_BLE_CMD_SCENE, .x = 0, .y = 0, .count = 0, .scene = 2 };
         af_ble_enqueue_cmd(&cmd);
         return;
     }
@@ -231,8 +308,8 @@ void af_ble_cmd_handle(const char *raw, size_t len)
         return;
     }
 
-    /* 鱼群相关指令单独成组，处理完就返回 */
-    if (handle_fish_json_cmd(cmd_name, s)) {
+    /* 鱼群 / 卜卜乐园相关指令单独成组，处理完就返回 */
+    if (handle_fish_json_cmd(cmd_name, s) || handle_bubu_json_cmd(cmd_name, s)) {
         return;
     }
 
@@ -240,13 +317,15 @@ void af_ble_cmd_handle(const char *raw, size_t len)
         char sc_str[16] = { 0 };
         int sc_num = -1;
         if (parse_json_str(s, "scene", sc_str, sizeof(sc_str))) {
-            if (strcmp(sc_str, "xmas") == 0 || strcmp(sc_str, "1") == 0) {
+            if (strcmp(sc_str, "bubu") == 0 || strcmp(sc_str, "2") == 0) {
+                sc_num = 2;
+            } else if (strcmp(sc_str, "xmas") == 0 || strcmp(sc_str, "1") == 0) {
                 sc_num = 1;
             } else if (strcmp(sc_str, "ocean") == 0 || strcmp(sc_str, "0") == 0) {
                 sc_num = 0;
             }
         } else if (parse_json_int(s, "scene", &sc_num)) {
-            if (sc_num != 0 && sc_num != 1) {
+            if (sc_num < 0 || sc_num > 2) {
                 sc_num = -1;
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ascii-fish -> merge 4MB flash binary -> copy to Windows Desktop
+# Build prism-fish -> merge 4MB flash binary -> copy to Windows Desktop
 # Usage: bash build.sh [windows-user]
 if [ "${BASH_SOURCE[0]:-}" != "$0" ]; then
     bash "${BASH_SOURCE[0]}" "$@"

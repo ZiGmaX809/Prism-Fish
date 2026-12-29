@@ -6,6 +6,7 @@ set(PRIV_REQ
     af_display
     ascii_ocean
     xmas_scene
+    bubu_scene
     nvs_flash
     esp_system
     esp_timer

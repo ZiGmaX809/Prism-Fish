@@ -4,7 +4,7 @@
  *
  * WiFi 凭据与配网流程（免烧录配置的核心）：
  *   1. 开机读 NVS（"af_cfg"/wifi_ssid,wifi_pass）→ 读不到退回 menuconfig 值；
- *   2. 都没有 → 自动进入【配网模式】：开热点 "ASCII-Fish-Setup"，手机连接后
+ *   2. 都没有 → 自动进入【配网模式】：开热点 "Prism-Fish-Setup"，手机连接后
  *      自动弹出配网页（通配 DNS + 302 跳转，见 af_portal.c），页面上扫描
  *      选择 SSID、输入密码 → POST /api/wifi → 保存 NVS → 关热点切 STA 连网；
  *   3. STA 连续失败 5 次（密码错/AP 掉线）→ 自动重开配网热点，无需接电脑。
@@ -52,7 +52,7 @@
 static const char *TAG = "AF_WIFI";
 
 /** 配网热点的名称（开放网络，连接后自动弹配网页） */
-#define AF_AP_SSID "ASCII-Fish-Setup"
+#define AF_AP_SSID "Prism-Fish-Setup"
 
 /** STA 连续失败多少次后重开配网热点 */
 #define AF_STA_FAIL_REOPEN_SETUP 5
@@ -195,17 +195,17 @@ static void start_mdns_once(void)
     if (s_mdns_started) {
         return;
     }
-    /* mDNS 让局域网设备可以直接访问 http://ascii-fish.local，
+    /* mDNS 让局域网设备可以直接访问 http://prism-fish.local，
        用户自建网页就不用关心 DHCP 分配的 IP 会不会变 */
     if (mdns_init() != ESP_OK) {
         ESP_LOGW(TAG, "mDNS init failed");
         return;
     }
-    (void)mdns_hostname_set("ascii-fish");
-    (void)mdns_instance_name_set("ASCII Fish Aquarium");
+    (void)mdns_hostname_set("prism-fish");
+    (void)mdns_instance_name_set("Prism Fish Aquarium");
     (void)mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
     s_mdns_started = true;
-    ESP_LOGI(TAG, "mDNS ready: http://ascii-fish.local");
+    ESP_LOGI(TAG, "mDNS ready: http://prism-fish.local");
 }
 
 /* ========================================================================== */
@@ -460,10 +460,10 @@ static esp_err_t api_options_handler(httpd_req_t *req)
 static const char kCtrlHtml[] =
     "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>ASCII Fish 控制台</title></head>"
+    "<title>Prism Fish 控制台</title></head>"
     "<body style=\"margin:0 auto;max-width:430px;padding:22px;background:#000;"
     "color:#7df9ff;font-family:monospace\">"
-    "<h2 style=\"margin:0 0 14px\">&#128031; ASCII Fish 控制台</h2>"
+    "<h2 style=\"margin:0 0 14px\">&#128031; Prism Fish 控制台</h2>"
     "<p style=\"margin:4px 0 10px\">选择屏幕上显示的场景：</p>"
     "<div>"
     "<button id=\"b_ocean\" onclick=\"setScene('ocean')\" "
@@ -568,7 +568,7 @@ static void start_web_server_once(void)
 }
 
 /* ========================================================================== */
-/* 配网模式进出（热点 "ASCII-Fish-Setup" + 自动弹窗门户）                      */
+/* 配网模式进出（热点 "Prism-Fish-Setup" + 自动弹窗门户）                      */
 /* ========================================================================== */
 
 static esp_timer_handle_t s_reconnect_timer = NULL;

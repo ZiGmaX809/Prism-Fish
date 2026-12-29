@@ -54,6 +54,7 @@ static const char *TAG = "AF_BLE";
 #define AF_BLE_CMD_QUEUE_LEN     8
 #define AF_BLE_STATE_BUF_MAX     192
 #define AF_BLE_FISH_BUF_MAX      192 ///< 鱼群列表 JSON 缓冲：8 条 × 约 13 字节 + 外壳
+#define AF_BLE_BUBU_BUF_MAX      96  ///< 卜卜乐园配置 JSON 缓冲：{"bb":{"m":0,"l":[0,1,2,3,4]}}
 #define AF_BLE_NOTIFY_MS         2000LL
 #define AF_BLE_NOTIFY_MIN_MS     200LL   ///< 连点命令时的最短 Notify 间隔（防塞爆 mbuf）
 #define AF_BLE_NOTIFY_TASK_STACK 3584U
@@ -91,11 +92,12 @@ static bool     s_notify_pending = false;
 /* 鱼群列表是否需要重发：初值 true 保证每次新连接/订阅后的第一包就带上列表，
    之后名单每变一次（fish_rev 变化）再置位 */
 static bool     s_fish_list_stale = true;
+static bool     s_bubu_state_stale = true;
 static int64_t  s_last_notify_us = 0;
 static bool     s_started       = false;
 static TaskHandle_t s_notify_task = NULL;
 
-static char s_dev_name[24] = "ASCII-Fish";
+static char s_dev_name[24] = "Prism-Fish";
 static char s_addr_str[18] = "";
 
 /* ========================================================================== */
@@ -195,6 +197,24 @@ static int format_fish_list_json(char *buf, size_t cap)
     return ((used > 0) && ((size_t)used < cap)) ? used : -1;
 }
 
+static int format_bubu_state_json(char *buf, size_t cap)
+{
+    const af_ble_stats_t st = copy_stats();
+    int used = snprintf(buf, cap, "{\"bb\":{\"m\":%u,\"l\":[", (unsigned)st.bubu_mode);
+    size_t n = st.bubu_count;
+    if (n > AF_BLE_BUBU_LIST_MAX) {
+        n = AF_BLE_BUBU_LIST_MAX;
+    }
+    for (size_t i = 0U; (i < n) && (used > 0) && ((size_t)used < cap); ++i) {
+        used += snprintf(&buf[used], cap - (size_t)used, "%s%u",
+                         (i == 0U) ? "" : ",", (unsigned)st.bubu_list[i]);
+    }
+    if ((used > 0) && ((size_t)used < cap)) {
+        used += snprintf(&buf[used], cap - (size_t)used, "]}}");
+    }
+    return ((used > 0) && ((size_t)used < cap)) ? used : -1;
+}
+
 static void request_notify(void)
 {
     portENTER_CRITICAL(&s_state_mux);
@@ -233,6 +253,12 @@ static void send_fish_list_notify(uint16_t conn_handle, uint16_t val_handle)
     send_json_notify(conn_handle, val_handle, json, format_fish_list_json(json, sizeof(json)));
 }
 
+static void send_bubu_state_notify(uint16_t conn_handle, uint16_t val_handle)
+{
+    char json[AF_BLE_BUBU_BUF_MAX];
+    send_json_notify(conn_handle, val_handle, json, format_bubu_state_json(json, sizeof(json)));
+}
+
 void af_ble_publish_stats(const af_ble_stats_t *stats)
 {
     if (stats == NULL) {
@@ -242,12 +268,17 @@ void af_ble_publish_stats(const af_ble_stats_t *stats)
     portENTER_CRITICAL(&s_state_mux);
     const bool seq_changed = (stats->add_seq != s_stats_snapshot.add_seq);
     const bool fish_changed = (stats->fish_rev != s_stats_snapshot.fish_rev);
+    const bool bubu_changed = (stats->bubu_rev != s_stats_snapshot.bubu_rev);
     s_stats_snapshot = *stats;
     if (seq_changed) {
         s_notify_pending = true;
     }
     if (fish_changed) {
         s_fish_list_stale = true; /* 名单变了：下次推送时带上新的列表 */
+    }
+    if (bubu_changed) {
+        s_bubu_state_stale = true;
+        s_notify_pending = true;
     }
     portEXIT_CRITICAL(&s_state_mux);
 }
@@ -265,6 +296,14 @@ void af_ble_request_fish_list(void)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
+void af_ble_request_bubu_state(void)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    s_bubu_state_stale = true;
+    s_notify_pending = true;
+    portEXIT_CRITICAL(&s_state_mux);
+}
+
 static void ble_notify_task(void *arg)
 {
     (void)arg;
@@ -276,6 +315,7 @@ static void ble_notify_task(void *arg)
         bool subscribed = false;
         bool pending = false;
         bool list_stale = false;
+        bool bubu_stale = false;
 
         portENTER_CRITICAL(&s_state_mux);
         conn_handle = s_conn_handle;
@@ -283,6 +323,7 @@ static void ble_notify_task(void *arg)
         subscribed = s_subscribed;
         pending = s_notify_pending;
         list_stale = s_fish_list_stale;
+        bubu_stale = s_bubu_state_stale;
         portEXIT_CRITICAL(&s_state_mux);
 
         if (!subscribed || (conn_handle == BLE_HS_CONN_HANDLE_NONE) || (val_handle == 0)) {
@@ -304,6 +345,9 @@ static void ble_notify_task(void *arg)
         if (list_stale) {
             s_fish_list_stale = false;
         }
+        if (bubu_stale) {
+            s_bubu_state_stale = false;
+        }
         portEXIT_CRITICAL(&s_state_mux);
 
         s_last_notify_us = now_us;
@@ -311,6 +355,9 @@ static void ble_notify_task(void *arg)
            手里的列表已经是最新的，可以直接拿出来让用户选 */
         if (list_stale) {
             send_fish_list_notify(conn_handle, val_handle);
+        }
+        if (bubu_stale) {
+            send_bubu_state_notify(conn_handle, val_handle);
         }
         send_state_notify(conn_handle, val_handle);
     }
@@ -411,6 +458,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             s_subscribed = false;
             s_notify_pending = false;
             s_fish_list_stale = true; /* 新连接的手机还没有任何列表 */
+            s_bubu_state_stale = true;
             portEXIT_CRITICAL(&s_state_mux);
             ESP_LOGI(TAG, "connected handle=%u", (unsigned)event->connect.conn_handle);
         } else {
@@ -426,6 +474,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         s_subscribed = false;
         s_notify_pending = false;
         s_fish_list_stale = true;
+        s_bubu_state_stale = true;
         portEXIT_CRITICAL(&s_state_mux);
         start_advertising();
         return 0;
@@ -442,6 +491,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             if (en) {
                 s_notify_pending = true;
                 s_fish_list_stale = true; /* 刚订阅：第一包先把列表补上 */
+                s_bubu_state_stale = true;
             }
             portEXIT_CRITICAL(&s_state_mux);
             ESP_LOGI(TAG, "state notify %s", en ? "enabled" : "disabled");
@@ -473,7 +523,7 @@ static void start_advertising(void)
         return;
     }
 
-    /* 扫描响应包放完整设备名 "ASCII-Fish-XXXX"（<= 31B） */
+    /* 扫描响应包放完整设备名 "Prism-Fish-XXXX"（<= 31B） */
     struct ble_hs_adv_fields rsp_fields;
     memset(&rsp_fields, 0, sizeof(rsp_fields));
     rsp_fields.name = (uint8_t *)s_dev_name;
@@ -523,9 +573,9 @@ static void on_ble_sync(void)
     if (rc == 0) {
         snprintf(s_addr_str, sizeof(s_addr_str), "%02X:%02X:%02X:%02X:%02X:%02X",
                  addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
-        snprintf(s_dev_name, sizeof(s_dev_name), "ASCII-Fish-%02X%02X", addr[1], addr[0]);
+        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Fish-%02X%02X", addr[1], addr[0]);
     } else {
-        snprintf(s_dev_name, sizeof(s_dev_name), "ASCII-Fish");
+        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Fish");
     }
     (void)ble_svc_gap_device_name_set(s_dev_name);
 

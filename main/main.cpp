@@ -14,6 +14,7 @@
 #include "af_tank.h"
 #include "af_wifi.h"
 #include "ascii_ocean/ocean_world.hpp"
+#include "bubu_scene/bubu_scene.hpp"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -42,18 +43,24 @@ constexpr uint32_t kTaskStackBytes  = 8192U;
 constexpr UBaseType_t kTaskPriority = 4U;
 constexpr uint32_t kFramePeriodMs   = 33U; // ~30 FPS
 
-/** 显示场景：0 = ASCII 海洋鱼缸，1 = 圣诞树动画（存 NVS 断电记忆） */
+/** 显示场景：0 = ASCII 海洋鱼缸，1 = 圣诞树动画，2 = 卜卜乐园（存 NVS 断电记忆） */
 enum class AfScene : uint8_t {
   kOcean = 0,
   kXmas  = 1,
+  kBubu  = 2,
 };
+
+static_assert(AF_BLE_BUBU_LIST_MAX == bubu_scene::kMaxMascots,
+              "af_ble bubu list capacity must match bubu_scene::kMaxMascots");
 
 static StackType_t                  s_task_stack[kTaskStackBytes];
 static StaticTask_t                 s_task_tcb;
 static ascii_ocean::AsciiOceanWorld s_ocean;
 static xmas_scene::XmasScene        s_xmas;
+static bubu_scene::BubuScene        s_bubu;
 static AfScene                      s_scene              = AfScene::kOcean;
 static bool                         s_force_full_next    = true;
+static uint32_t                     s_bubu_rev           = 1u;
 static uint32_t                     s_add_seq            = 0u;
 static uint8_t                      s_last_fish_id       = 0u;
 static uint8_t                      s_last_fish_rarity   = 0u;
@@ -95,8 +102,9 @@ AfScene load_saved_scene() {
   uint8_t val = 0u;
   const esp_err_t err = nvs_get_u8(h, "scene", &val);
   nvs_close(h);
-  if ((err == ESP_OK) && (val == 1u)) {
-    return AfScene::kXmas;
+  if (err == ESP_OK) {
+    if (val == 1u) return AfScene::kXmas;
+    if (val == 2u) return AfScene::kBubu;
   }
   return AfScene::kOcean;
 }
@@ -108,6 +116,63 @@ void save_scene(AfScene scene) {
     (void)nvs_commit(h);
   }
   nvs_close(h);
+}
+
+/** 卜卜乐园存档格式：[ver=0x01][mode(0..3)][count(1..5)][kind0..kindN-1] */
+constexpr uint8_t kBubuCfgVer = 0x01u;
+
+void save_bubu_cfg() {
+  uint8_t kinds[bubu_scene::kMaxMascots]{};
+  const size_t n = s_bubu.copy_roster(kinds, bubu_scene::kMaxMascots);
+  if (n == 0u || n > bubu_scene::kMaxMascots) return;
+  uint8_t blob[3u + bubu_scene::kMaxMascots]{};
+  blob[0] = kBubuCfgVer;
+  blob[1] = static_cast<uint8_t>(s_bubu.mode());
+  blob[2] = static_cast<uint8_t>(n);
+  for (size_t i = 0u; i < n; ++i) {
+    blob[3u + i] = kinds[i];
+  }
+  nvs_handle_t h = 0;
+  if (nvs_open("af_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+  if (nvs_set_blob(h, "bubu_cfg", blob, 3u + n) == ESP_OK) {
+    (void)nvs_commit(h);
+  }
+  nvs_close(h);
+}
+
+void load_saved_bubu_cfg() {
+  nvs_handle_t h = 0;
+  if (nvs_open("af_cfg", NVS_READONLY, &h) != ESP_OK) return;
+  uint8_t blob[3u + bubu_scene::kMaxMascots]{};
+  size_t len = sizeof(blob);
+  const esp_err_t err = nvs_get_blob(h, "bubu_cfg", blob, &len);
+  nvs_close(h);
+  if (err != ESP_OK || len < 4u || blob[0] != kBubuCfgVer) return;
+  const uint8_t mode = blob[1];
+  const uint8_t cnt  = blob[2];
+  if (mode >= static_cast<uint8_t>(bubu_scene::ActionMode::kCount)) return;
+  if (cnt == 0u || cnt > bubu_scene::kMaxMascots || len != static_cast<size_t>(3u + cnt)) return;
+  if (s_bubu.set_roster(&blob[3], cnt)) {
+    s_bubu.set_mode(static_cast<bubu_scene::ActionMode>(mode));
+  }
+}
+
+void on_bubu_cfg_changed() {
+  save_bubu_cfg();
+  ++s_bubu_rev;
+  af_ble_request_notify();
+}
+
+const char* scene_name(AfScene sc) {
+  if (sc == AfScene::kXmas) return "xmas";
+  if (sc == AfScene::kBubu) return "bubu";
+  return "ocean";
+}
+
+AfScene scene_from_u8(uint8_t v) {
+  if (v == 1u) return AfScene::kXmas;
+  if (v == 2u) return AfScene::kBubu;
+  return AfScene::kOcean;
 }
 
 /** 默认水草修剪目标高度（格，1 格 = 2px）；出厂平均约 42 格，43 略低于一半水深 */
@@ -140,12 +205,13 @@ void set_kelp_growth(bool enabled) {
   af_ble_request_notify();
 }
 
-/** 切换场景（串口/网页共用入口）：存 NVS + 下一帧强制整帧重画 */
+/** 切换场景（串口/BLE/网页共用入口）：存 NVS + 下一帧强制整帧重画 + 通知手机刷新 */
 void set_scene(AfScene scene) {
   if (scene == s_scene) return;
   s_scene = scene;
   save_scene(scene);
   s_force_full_next = true; ///< 整屏重绘，切得干脆（无残影）
+  af_ble_request_notify();
 }
 
 /* ========================================================================== */
@@ -292,7 +358,7 @@ void init_serial_cli() {
 
 void print_help() {
   std::printf(
-      "\n--- ascii-fish Interactive Console ---\n"
+      "\n--- prism-fish Interactive Console ---\n"
       "  help                  Show this command list\n"
       "  feed [x] [y]          Drop ASCII food pellets (*)\n"
       "  poke [x] [y]          Poke water and startle fish\n"
@@ -305,9 +371,10 @@ void print_help() {
       "  swap <id>             Tank full: release fish <id>, add the pending fish\n"
       "  dropfish              Give up the pending fish (tank unchanged)\n"
       "  release <id>          Release one fish by id\n"
-      "  orient <0..7>         Set & save prism orientation (4=90deg CW default)\n"
-      "  scene [ocean|xmas]    Switch scene & save to NVS (no arg = show current)\n"
+      "  orient <0..7>         Set & save prism orientation (3=normal default)\n"
+      "  scene [ocean|xmas|bubu] Switch scene & save to NVS (no arg = show current)\n"
       "  firework [x] [n]      Launch fireworks in xmas scene (n=1..5)\n"
+      "  bubu [add|del|mode|act|reset] Manage Bubu Park mascots & actions\n"
       "  ble                   Show BLE advertising name, address & connection state\n"
       "  wifi                  Show WiFi status\n"
       "  wifi <ssid> [pass]    Set WiFi (saved to NVS, connects at once, no reflash)\n"
@@ -474,8 +541,8 @@ void handle_cli_command(char* line) {
     }
   } else if (std::strcmp(argv[0], "scene") == 0) {
     if (argc < 2) {
-      std::printf("Current scene: %s (use: scene ocean | scene xmas)\n",
-                  (s_scene == AfScene::kXmas) ? "xmas" : "ocean");
+      std::printf("Current scene: %s (use: scene ocean | xmas | bubu)\n",
+                  scene_name(s_scene));
       return;
     }
     if (std::strcmp(argv[1], "ocean") == 0 || std::strcmp(argv[1], "0") == 0) {
@@ -484,8 +551,61 @@ void handle_cli_command(char* line) {
     } else if (std::strcmp(argv[1], "xmas") == 0 || std::strcmp(argv[1], "1") == 0) {
       set_scene(AfScene::kXmas);
       std::printf("Scene -> xmas (saved to NVS)\n");
+    } else if (std::strcmp(argv[1], "bubu") == 0 || std::strcmp(argv[1], "2") == 0) {
+      set_scene(AfScene::kBubu);
+      std::printf("Scene -> bubu (saved to NVS)\n");
     } else {
-      std::printf("Invalid scene (ocean|xmas)\n");
+      std::printf("Invalid scene (ocean|xmas|bubu)\n");
+    }
+  } else if (std::strcmp(argv[0], "bubu") == 0) {
+    if (argc >= 2 && std::strcmp(argv[1], "add") == 0) {
+      const int k = (argc >= 3) ? std::atoi(argv[2]) : 0;
+      if (k >= 0 && k < static_cast<int>(bubu_scene::MascotKind::kCount) &&
+          s_bubu.add_mascot(static_cast<bubu_scene::MascotKind>(k))) {
+        on_bubu_cfg_changed();
+        std::printf("Bubu added kind=%d (total=%u)\n", k, static_cast<unsigned>(s_bubu.mascot_count()));
+      } else {
+        std::printf("Bubu add failed (kind 0..4, max %u)\n", static_cast<unsigned>(bubu_scene::kMaxMascots));
+      }
+    } else if (argc >= 2 && std::strcmp(argv[1], "del") == 0) {
+      const int idx = (argc >= 3) ? std::atoi(argv[2]) : static_cast<int>(s_bubu.mascot_count()) - 1;
+      if (idx >= 0 && s_bubu.remove_mascot(static_cast<size_t>(idx))) {
+        on_bubu_cfg_changed();
+        std::printf("Bubu removed idx=%d (total=%u)\n", idx, static_cast<unsigned>(s_bubu.mascot_count()));
+      } else {
+        std::printf("Bubu del failed (min 1 mascot)\n");
+      }
+    } else if (argc >= 2 && std::strcmp(argv[1], "mode") == 0) {
+      const int m = (argc >= 3) ? std::atoi(argv[2]) : 0;
+      if (m >= 0 && m < static_cast<int>(bubu_scene::ActionMode::kCount)) {
+        s_bubu.set_mode(static_cast<bubu_scene::ActionMode>(m));
+        on_bubu_cfg_changed();
+        std::printf("Bubu mode=%d (saved to NVS)\n", m);
+      } else {
+        std::printf("Invalid mode (0=auto 1=breathe 2=sway 3=bounce 4=faceloop)\n");
+      }
+    } else if (argc >= 2 && std::strcmp(argv[1], "act") == 0) {
+      const int a = (argc >= 3) ? std::atoi(argv[2]) : 3;
+      if (a >= 1 && a <= 3) {
+        s_bubu.trigger_action(static_cast<bubu_scene::ActionMode>(a));
+        set_scene(AfScene::kBubu);
+        std::printf("Bubu triggered act=%d\n", a);
+      } else {
+        std::printf("Invalid act (1=breathe 2=sway 3=bounce)\n");
+      }
+    } else if (argc >= 2 && std::strcmp(argv[1], "reset") == 0) {
+      s_bubu.reset_default_roster();
+      s_bubu.set_mode(bubu_scene::ActionMode::kAuto);
+      on_bubu_cfg_changed();
+      std::printf("Bubu reset to default 5 mascots\n");
+    } else {
+      uint8_t kinds[bubu_scene::kMaxMascots]{};
+      const size_t n = s_bubu.copy_roster(kinds, bubu_scene::kMaxMascots);
+      std::printf("Bubu mode=%u count=%u list=[", static_cast<unsigned>(s_bubu.mode()), static_cast<unsigned>(n));
+      for (size_t i = 0u; i < n; ++i) {
+        std::printf("%s%u", (i == 0u) ? "" : ",", static_cast<unsigned>(kinds[i]));
+      }
+      std::printf("]\n");
     }
   } else if (std::strcmp(argv[0], "firework") == 0 || std::strcmp(argv[0], "fw") == 0) {
     const int32_t x = (argc >= 2) ? static_cast<int32_t>(std::atoi(argv[1])) : -1;
@@ -505,7 +625,7 @@ void handle_cli_command(char* line) {
                   af_wifi_get_ssid_str(),
                   af_wifi_is_connected() ? "yes" : "no",
                   (af_web_get_ip_str()[0] != '\0') ? af_web_get_ip_str() : "-",
-                  af_wifi_in_setup() ? "setup (portal \"ASCII-Fish-Setup\" @ http://192.168.4.1)"
+                  af_wifi_in_setup() ? "setup (portal \"Prism-Fish-Setup\" @ http://192.168.4.1)"
                                      : "sta");
       std::printf("usage: wifi <ssid> [password] | wifi off\n");
     } else if (std::strcmp(argv[1], "off") == 0) {
@@ -526,7 +646,7 @@ void handle_cli_command(char* line) {
     if (ip[0] == '\0') {
       std::printf("WiFi not connected (set SSID/password in 'idf.py menuconfig')\n");
     } else {
-      std::printf("Web feed API:\n  http://%s\n  http://ascii-fish.local\n", ip);
+      std::printf("Web feed API:\n  http://%s\n  http://prism-fish.local\n", ip);
     }
   } else if (std::strcmp(argv[0], "pause") == 0) {
     s_ocean.set_paused(!s_ocean.is_paused());
@@ -545,23 +665,25 @@ void handle_cli_command(char* line) {
     af_display_stats_t ds{};
     (void)af_display_get_stats(&ds);
     const ascii_ocean::OceanStats os = s_ocean.stats();
-    const bool xmas_active = (s_scene == AfScene::kXmas);
-    const uint32_t active_tick = xmas_active ? s_xmas.stats().tick : os.tick;
+    const uint32_t active_tick = (s_scene == AfScene::kXmas)
+                                     ? s_xmas.stats().tick
+                                     : ((s_scene == AfScene::kBubu) ? s_bubu.stats().tick : os.tick);
     /* core = 本渲染任务所在核，isr = SPI 中断所在核；两者必须一致（见 app_main 的说明） */
     std::printf("scene=%s core=%d isr=%d tick=%" PRIu32 " frames=%" PRIu32 " strips=%" PRIu16
                 " frame_us=%" PRIu32 " max_us=%" PRIu32 " dma_wait_us=%" PRIu32
                 " dma_to=%" PRIu32 " draw_err=%" PRIu32 " inflight=%u"
                 " fish=%" PRIu8 " food=%" PRIu8 " bub=%" PRIu8 " part=%" PRIu8
-                " kelp=%u/%u"
+                " kelp=%u/%u bubu=%u"
                 " heap=%" PRIu32 " B min_heap=%" PRIu32 " B"
                 " stk=%" PRIu32 " B ble_stk=%" PRIu32 " B rst=%d\n",
-                xmas_active ? "xmas" : "ocean",
+                scene_name(s_scene),
                 static_cast<int>(xPortGetCoreID()), af_display_get_isr_core(),
                 active_tick, ds.frames_rendered, ds.last_strips,
                 ds.last_frame_us, ds.max_frame_us, ds.last_dma_wait_us,
                 ds.dma_timeouts, ds.draw_errors, ds.dma_inflight ? 1U : 0U,
                 os.fish_count, os.food_count, os.bubble_count, os.particle_count,
                 s_ocean.kelp_avg_cells(), s_ocean.kelp_growth_enabled() ? 1U : 0U,
+                static_cast<unsigned>(s_bubu.mascot_count()),
                 static_cast<uint32_t>(esp_get_free_heap_size()),
                 static_cast<uint32_t>(esp_get_minimum_free_heap_size()),
                 static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)),
@@ -608,7 +730,7 @@ void ocean_task(void* /*arg*/) {
 
 #if AF_DEBUG_SERIAL
   init_serial_cli();
-  ESP_LOGI(TAG, "ascii-fish scene loop running @ 30 FPS (reset=%d, free heap=%" PRIu32 " B) | Type 'help'",
+  ESP_LOGI(TAG, "prism-fish scene loop running @ 30 FPS (reset=%d, free heap=%" PRIu32 " B) | Type 'help'",
            static_cast<int>(esp_reset_reason()),
            static_cast<uint32_t>(esp_get_free_heap_size()));
 #endif
@@ -625,7 +747,7 @@ void ocean_task(void* /*arg*/) {
       if (ble_cmd.type == AF_BLE_CMD_FEED) {
         (void)s_ocean.drop_food_px(ble_cmd.x, ble_cmd.y, ble_cmd.count);
       } else if (ble_cmd.type == AF_BLE_CMD_SCENE) {
-        set_scene((ble_cmd.scene == 1U) ? AfScene::kXmas : AfScene::kOcean);
+        set_scene(scene_from_u8(ble_cmd.scene));
       } else if (ble_cmd.type == AF_BLE_CMD_FIREWORK) {
         (void)s_xmas.launch_firework(ble_cmd.x, ble_cmd.count);
       } else if (ble_cmd.type == AF_BLE_CMD_ADD_FISH) {
@@ -646,6 +768,23 @@ void ocean_task(void* /*arg*/) {
         (void)apply_fish_swap(ble_cmd.fish_id);
       } else if (ble_cmd.type == AF_BLE_CMD_FISH_DROP) {
         drop_pending_fish(); /* 内部已请求 Notify */
+      } else if (ble_cmd.type == AF_BLE_CMD_BUBU_ADD) {
+        if (s_bubu.add_mascot(static_cast<bubu_scene::MascotKind>(ble_cmd.bubu_arg))) {
+          on_bubu_cfg_changed();
+        }
+      } else if (ble_cmd.type == AF_BLE_CMD_BUBU_DEL) {
+        if (s_bubu.remove_mascot(static_cast<size_t>(ble_cmd.bubu_arg))) {
+          on_bubu_cfg_changed();
+        }
+      } else if (ble_cmd.type == AF_BLE_CMD_BUBU_MODE) {
+        s_bubu.set_mode(static_cast<bubu_scene::ActionMode>(ble_cmd.bubu_arg));
+        on_bubu_cfg_changed();
+      } else if (ble_cmd.type == AF_BLE_CMD_BUBU_ACT) {
+        s_bubu.trigger_action(static_cast<bubu_scene::ActionMode>(ble_cmd.bubu_arg));
+        af_ble_request_notify();
+      } else if (ble_cmd.type == AF_BLE_CMD_BUBU_RESET) {
+        s_bubu.reset_default_roster();
+        on_bubu_cfg_changed();
       }
     }
 
@@ -659,24 +798,31 @@ void ocean_task(void* /*arg*/) {
            切回去时鱼粮自然存在（颗粒有寿命会自动消失），无需丢弃 */
         (void)s_ocean.drop_food_px(web_cmd.x, web_cmd.y, web_cmd.count);
       } else if (web_cmd.type == AF_WEB_CMD_SCENE) {
-        set_scene((web_cmd.scene == 1U) ? AfScene::kXmas : AfScene::kOcean);
+        set_scene(scene_from_u8(web_cmd.scene));
       }
     }
 
-    /* 只推进+渲染当前活动场景，另一个引擎保持休眠（零 CPU 占用） */
-    const bool xmas_active = (s_scene == AfScene::kXmas);
-    if (xmas_active) {
+    /* 只推进+渲染当前活动场景，其余引擎保持休眠（零 CPU 占用） */
+    if (s_scene == AfScene::kXmas) {
       s_xmas.step_frame();
+    } else if (s_scene == AfScene::kBubu) {
+      s_bubu.step_frame();
     } else {
       s_ocean.step_frame();
     }
 
     if (af_display_begin_frame(100U) == ESP_OK) {
-      const bool frame_ok = xmas_active
-          ? s_xmas.render_frame(dma_a, dma_b, &on_strip_ready, nullptr,
-                                s_force_full_next)
-          : s_ocean.render_frame(dma_a, dma_b, &on_strip_ready, nullptr,
-                                 s_force_full_next);
+      bool frame_ok = false;
+      if (s_scene == AfScene::kXmas) {
+        frame_ok = s_xmas.render_frame(dma_a, dma_b, &on_strip_ready, nullptr,
+                                       s_force_full_next);
+      } else if (s_scene == AfScene::kBubu) {
+        frame_ok = s_bubu.render_frame(dma_a, dma_b, &on_strip_ready, nullptr,
+                                       s_force_full_next);
+      } else {
+        frame_ok = s_ocean.render_frame(dma_a, dma_b, &on_strip_ready, nullptr,
+                                        s_force_full_next);
+      }
       /* 条带提交失败时引擎已中止并保留脏区，这里保留整帧重画标记：
          否则失败的条带下一帧不再脏，画面会从出错处永久定格 */
       s_force_full_next = !frame_ok;
@@ -687,7 +833,10 @@ void ocean_task(void* /*arg*/) {
     af_display_stats_t disp_stats{};
     (void)af_display_get_stats(&disp_stats);
     af_web_stats_t web_stats{};
-    web_stats.tick      = xmas_active ? s_xmas.stats().tick : s_ocean.stats().tick;
+    web_stats.tick      = (s_scene == AfScene::kXmas)
+                              ? s_xmas.stats().tick
+                              : ((s_scene == AfScene::kBubu) ? s_bubu.stats().tick
+                                                             : s_ocean.stats().tick);
     web_stats.frames    = disp_stats.frames_rendered;
     web_stats.fish      = s_ocean.stats().fish_count;
     web_stats.food      = s_ocean.stats().food_count;
@@ -720,6 +869,10 @@ void ocean_task(void* /*arg*/) {
     ble_stats.release_suggest    = s_pending_fish.valid ? s_ocean.suggested_release_id() : 0U;
     ble_stats.fish_rev           = s_fish_rev;
     af_tank::fill_ble_fish_list(s_ocean, &ble_stats);
+    ble_stats.bubu_mode          = static_cast<uint8_t>(s_bubu.mode());
+    ble_stats.bubu_count         = static_cast<uint8_t>(
+        s_bubu.copy_roster(ble_stats.bubu_list, AF_BLE_BUBU_LIST_MAX));
+    ble_stats.bubu_rev           = s_bubu_rev;
     af_ble_publish_stats(&ble_stats);
 
     const TickType_t elapsed = xTaskGetTickCount() - t0;
@@ -763,10 +916,14 @@ extern "C" void app_main(void) {
 
   s_ocean.init(geom, esp_random(), info.rgb565_big_endian);
   s_xmas.init(geom, esp_random(), info.rgb565_big_endian);
+  s_bubu.init(geom, esp_random(), info.rgb565_big_endian);
 
   /* 恢复鱼缸存档（NVS 断电记忆）：用户加的鱼、修剪过的水草高度。
      没存过（新设备 / 刚恢复出厂）就保持 init() 里的出厂鱼群与出厂水草 */
   af_tank::restore(s_ocean);
+
+  /* 恢复卜卜乐园存档（NVS 断电记忆：已添加的吉祥物列表与动作模式） */
+  load_saved_bubu_cfg();
 
   /* 恢复水草自动生长开关（NVS 断电记忆，没存过 = 默认开启） */
   s_ocean.set_kelp_growth(load_saved_kelp_growth());

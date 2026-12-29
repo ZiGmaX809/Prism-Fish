@@ -1,6 +1,6 @@
 /**
  * @file af_display.c
- * @brief Implementation of ping-pong strip-DMA ST7789V display driver for ascii-fish.
+ * @brief Implementation of ping-pong strip-DMA ST7789V display driver for prism-fish.
  */
 
 #include "af_display.h"
