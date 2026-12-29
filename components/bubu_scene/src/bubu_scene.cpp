@@ -215,14 +215,14 @@ constexpr SegPrecomp kSegPink[6] = {
     mk_seg( 64, 66,  84, 42),
 };
 constexpr SegPrecomp kSegGreen[4] = {
-    mk_seg(-122, 56, -74, 56),
-    mk_seg( -74, 56, -34, 88),
-    mk_seg( -34, 88,   8, 56),
-    mk_seg(   8, 56,  66, 62),
+    mk_seg(-112, 62, -64, 62),
+    mk_seg( -64, 62, -24, 94),
+    mk_seg( -24, 94,  18, 62),
+    mk_seg(  18, 62,  76, 68),
 };
 constexpr SegPrecomp kSegRed[2] = {
-    mk_seg(-38, 60, -26, 84),
-    mk_seg(-26, 84,  64, 68),
+    mk_seg(-38, 84, -26, 108),
+    mk_seg(-26, 108, 64, 92),
 };
 constexpr SegPrecomp kSegYellow[1] = {
     mk_seg(20, 48, 56, 48),
@@ -402,15 +402,15 @@ inline uint16_t eye_green_packed(const PreparedExpr& pp, bool rim,
                                  int32_t fx, int32_t fy) {
   // 两眼顺序测试（左眼优先），急闪时整颗眼随 eye_dx/eye_dy 甩动
   for (int32_t ei = 0; ei < 2; ++ei) {
-    const int32_t ecx = (ei == 0) ? -66 : 0;
+    const int32_t ecx = (ei == 0) ? -68 : 20;
     const int32_t dx  = fx - ecx - pp.eye_dx;
-    if (dx < -35 || dx > 35) continue;
+    if (dx < -44 || dx > 44) continue;
     int32_t sy = 0;
-    if (!eye_sample_dy_pp(pp, fy + 18 - pp.eye_dy, 22, &sy)) continue;
-    if (!in_ellipse_d(dx, sy, 35, 22)) continue;
+    if (!eye_sample_dy_pp(pp, fy + 42 - pp.eye_dy, 28, &sy)) continue;
+    if (!in_ellipse_d(dx, sy, 44, 28)) continue;
     // 小椭圆红眼珠（瞳孔可再独立偏移）
     if (in_ellipse_d(dx - pp.pupil_dx, sy - pp.pupil_dy,
-                     (18 * pp.pupil_scale) >> 8, (12 * pp.pupil_scale) >> 8)) {
+                     (23 * pp.pupil_scale) >> 8, (15 * pp.pupil_scale) >> 8)) {
       return rim ? pp.c1_rim : pp.c1;
     }
     return rim ? pp.c0_rim : pp.c0;
@@ -423,7 +423,7 @@ inline uint16_t mouth_green_packed(const PreparedExpr& pp, bool rim,
                                    int32_t fx, int32_t fy, int32_t mx, int32_t my) {
   (void)mx;
   (void)my;
-  if (fy >= 26 && fy <= 116 && fx >= -142 && fx <= 92) {
+  if (fy >= 32 && fy <= 122 && fx >= -132 && fx <= 102) {
     for (int32_t si = 0; si < 4; ++si) {
       if (seg_hit(kSegGreen[si], fx, fy, 15 * 15)) {
         return rim ? pp.c2_rim : pp.c2;
@@ -485,7 +485,7 @@ inline uint16_t eye_red_packed(const PreparedExpr& pp, bool rim,
     const int32_t dx  = fx - ecx;
     if (dx < -56 || dx > 56) continue;
     int32_t sy = 0;
-    if (!eye_sample_dy_pp(pp, fy + 24 - pp.eye_dy, 56, &sy)) continue;
+    if (!eye_sample_dy_pp(pp, fy + 30 - pp.eye_dy, 56, &sy)) continue;
     if (!in_circle_d(dx, sy, 56)) continue;
     // 翠绿大圆眼珠（极速眨眼压成极窄斜线；闭眼越深虹膜占比越大 35->56）
     const int32_t pr = 56 - ((21 * pp.eye_scale_y) >> 8);
@@ -502,7 +502,7 @@ inline uint16_t mouth_red_packed(const PreparedExpr& pp, bool rim,
                                  int32_t fx, int32_t fy, int32_t mx, int32_t my) {
   (void)mx;
   (void)my;
-  if (fy >= 20 && fy <= 122 && fx >= -86 && fx <= 86) {
+  if (fy >= 44 && fy <= 146 && fx >= -86 && fx <= 86) {
     if (seg_hit(kSegRed[0], fx, fy, 15 * 15) || seg_hit(kSegRed[1], fx, fy, 15 * 15)) {
       return rim ? pp.c2_rim : pp.c2;
     }
@@ -661,8 +661,8 @@ inline int32_t kf_curve(int32_t t, const int32_t* kts, const int32_t* kvs,
 /** 五官两层包围盒 nominal 定义（face 坐标，含安全余量；绿眼区动态另加偏移外扩） */
 constexpr int32_t kFeatEyeBox[5][4] = {
     {-106, -152, 106,    8}, // 0 粉：眼 y -144..0
-    {-146,  -88, 146,   40}, // 1 红：眼 y -80..32
-    {-104,  -46,  38,   10}, // 2 绿：眼 nominal y -40..4（eye_dx/eye_dy 帧级外扩）
+    {-146,  -94, 146,   34}, // 1 红：眼 y -86..26
+    {-120,  -78,  72,   -6}, // 2 绿：眼 nominal y -72..-12（eye_dx/eye_dy 帧级外扩）
     {-146, -154, 146,  -22}, // 3 黄：眼 y -146..-30
     {-180, -122, 180,   66}, // 4 蓝：眼镜框 y -114..58
 };
@@ -670,8 +670,8 @@ constexpr int32_t kFeatEyeBox[5][4] = {
 /** 嘴区包围盒 nominal 定义（face 坐标；粉/蓝的嘴过 mouth 矩阵，其余过 face 矩阵） */
 constexpr int32_t kFeatMouthBox[5][4] = {
     {-116,  12, 116,  110}, // 0 粉：嘴 my 20..102
-    { -94,  12,  94,  130}, // 1 红：嘴 fy 20..122
-    {-150,  18, 100,  124}, // 2 绿：嘴 fy 26..116
+    { -94,  36,  94,  154}, // 1 红：嘴 fy 44..146
+    {-140,  24, 110,  130}, // 2 绿：嘴 fy 32..122
     { -96,  18,  98,  126}, // 3 黄：嘴 fy 26..118
     { -60,  64,  60,  156}, // 4 蓝：嘴 my 72..148
 };

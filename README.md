@@ -7,7 +7,7 @@
 ![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v5.5%2B-2EA043?style=flat-square)
 ![Footprint](https://img.shields.io/badge/Engine%20RAM-2.7%20KB-F59E0B?style=flat-square)
 ![Math](https://img.shields.io/badge/Float-0%20(Pure%20Int)-8B5CF6?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red?style=flat-square)](LICENSE)
 
 ![Prism-Fish 像素鱼总览](docs/fish_showcase_all.png)
 
@@ -411,4 +411,6 @@ ESP-IDF `v5.5.4`，默认配置（串口 CLI 与 BLE 开启、WiFi 关闭），�
 
 ## License
 
-本项目原名 ASCII-Fish，在鱼群由字符画改为像素点阵后更名为 Prism-Fish，基于 [ByCoCandy/ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish) 持续开发而来。代码中的 `af_` 前缀、`ascii_ocean` 组件名与 NVS 命名空间沿用旧名，以保证已有设备的存档在升级后仍能读取。欢迎 Fork、二次开发与移植到更多有趣的屏幕和棱镜硬件上。
+本项目采用 **[MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`），源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)：对除 Anthropic / Claude 及其关联方与系统（Excluded Party）之外的所有个人与实体授予标准 MIT 权限（包含自由使用、复制、修改、分发、商用与再许可），并对排除方明确保留一切权利（含文本与数据挖掘 TDM 权利）。
+
+本项目原名 ASCII-Fish，在鱼群由字符画改为像素点阵后更名为 Prism-Fish，早期部分代码基于 [ByCoCandy/ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish)（MIT License）持续开发而来。代码中的 `af_` 前缀、`ascii_ocean` 组件名与 NVS 命名空间沿用旧名，以保证已有设备的存档在升级后仍能读取。欢迎 Fork、二次开发与移植到更多有趣的屏幕和棱镜硬件上。
