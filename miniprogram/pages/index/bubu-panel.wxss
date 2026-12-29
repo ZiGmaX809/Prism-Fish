@@ -73,10 +73,9 @@
   border-color: #ff8cc2;
 }
 
-/* 5 个模式芯片在 2 列网格下，末位（全屏表情，奇数位）占满整行避免尾部空洞 */
-.bubu-mode-chip:last-child:nth-child(odd) {
+/* 「逐个巡演」出厂默认模式：通栏特色卡片（彩虹微光描边 + 轻微内发光） */
+.bubu-mode-chip-featured {
   width: 100%;
-  /* 全屏表情模式的柔和突出风格：彩虹微光描边 + 轻微内发光 */
   border-color: rgba(126, 200, 255, 0.45);
   background: linear-gradient(135deg,
       rgba(51, 122, 207, 0.16) 0%,
@@ -84,7 +83,7 @@
       rgba(249, 233, 9, 0.10) 100%);
 }
 
-.bubu-mode-chip:last-child:nth-child(odd).bubu-mode-chip-on {
+.bubu-mode-chip-featured.bubu-mode-chip-on {
   border-color: #7ec8ff;
   background: linear-gradient(135deg,
       rgba(51, 122, 207, 0.30) 0%,

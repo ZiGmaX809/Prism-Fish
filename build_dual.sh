@@ -28,7 +28,7 @@ build_one() {
     local build_dir="$2"
     local cfg_file="$3"
     local defaults="sdkconfig.defaults;sdkconfig.defaults.${target}"
-    local out_prefix="$DIST_DIR/prism-fish-${target}"
+    local out_prefix="$DIST_DIR/prism-cube-${target}"
 
     echo ""
     echo "=========================================="
@@ -47,7 +47,7 @@ build_one() {
         -D SDKCONFIG_DEFAULTS="$defaults" \
         merge-bin -o "${out_prefix}-merged.bin"
 
-    cp "$build_dir/prism-fish.bin" "${out_prefix}.bin"
+    cp "$build_dir/prism-cube.bin" "${out_prefix}.bin"
     echo "[OK] ${out_prefix}.bin"
     echo "[OK] ${out_prefix}-merged.bin"
 }

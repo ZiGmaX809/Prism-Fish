@@ -2,7 +2,7 @@
  * @file af_ble.h
  * @brief 可选编译的 BLE（NimBLE）控制模块对外接口（实现见 af_ble.c）。
  *
- * 编译开关在 menuconfig：Prism Fish Configuration → "Enable BLE control (NimBLE)"。
+ * 编译开关在 menuconfig：Prism Cube Configuration → "Enable BLE control (NimBLE)"。
  * 关闭时本头文件提供同名的空操作内联桩函数，上层代码无需 #if 判断即可统一调用。
  *
  * 与 af_wifi 采用相同的解耦模型：
@@ -127,7 +127,7 @@ void af_ble_request_bubu_state(void);
 /** @return 当前是否有手机 BLE 连接。 */
 bool af_ble_is_connected(void);
 
-/** @return 当前 BLE 广播名（例如 "Prism-Fish-1A2B"）。 */
+/** @return 当前 BLE 广播名（例如 "Prism-Cube-1A2B"）。 */
 const char *af_ble_get_name(void);
 
 /** @return 当前 BLE MAC 地址字符串（"AA:BB:CC:DD:EE:FF"）。 */

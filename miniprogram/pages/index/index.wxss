@@ -674,6 +674,34 @@
   border-color: rgba(120, 180, 255, 0.1);
 }
 
+/* 上次连接设备的一键重连入口（未连接视图 · 搜索卡片底部） */
+.reconnect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 18rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 16rpx;
+  background: rgba(126, 200, 255, 0.10);
+  border: 1rpx solid rgba(126, 200, 255, 0.28);
+}
+
+.reconnect-name {
+  font-size: 24rpx;
+  color: #cfe6ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reconnect-link {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #7ec8ff;
+  flex-shrink: 0;
+}
+
 /* 鱼群卡片 + 满缸替换面板 + 卜卜乐园面板样式（放在末尾：同级特异性下后出现的规则优先） */
 @import "./fish-panel.wxss";
 @import "./bubu-panel.wxss";

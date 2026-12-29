@@ -7,6 +7,10 @@ const ADD_FISH_STORAGE_KEY = "af_last_add_fish_ts";
 const SWAP_CONFIRM_TIMEOUT_MS = 3000;
 /** 发现鱼群列表与设备报的鱼数对不上时，主动补要列表的最短间隔 */
 const FISH_LIST_RETRY_MS = 3000;
+/** 记住上次成功连接的设备（手机本地存储键名） */
+const LAST_DEVICE_KEY = "pc_last_device";
+/** 扫描自动停止时长：省手机电量，也避免忘记停止一直后台扫描 */
+const SCAN_TIMEOUT_MS = 15000;
 
 const DEFAULT_STATS = {
   scene: "ocean",
@@ -61,6 +65,8 @@ Page({
     deviceId: "",
     deviceName: "",
     devices: [],
+    // 上次连接的设备（从本地存储读出）：{ deviceId, name } 或 null
+    lastDevice: null,
     errorMsg: "",
     feedCounts: [1, 3, 5],
     feedCount: 3,
@@ -82,8 +88,9 @@ Page({
     bubuMascots: ble.BUBU_MASCOTS,
     bubuModes: ble.BUBU_MODES,
     bubuMax: ble.BUBU_MAX_COUNT,
-    bubuMode: 0,
-    bubuModeLabel: ble.BUBU_MODES[0].label,
+    // 出厂默认「逐个巡演」，与固件 bubu_scene::init 的默认模式一致
+    bubuMode: ble.BUBU_DEFAULT_MODE,
+    bubuModeLabel: ble.getBubuModeMeta(ble.BUBU_DEFAULT_MODE).label,
     bubuList: []
   },
 
@@ -109,10 +116,17 @@ Page({
   _bubuRequestedAt: 0,
   _bubuSupported: false,
   _sceneSwitchTimer: null,
+  // BLE 串行发送队列：同一时刻只执行一条 writeBLECharacteristicValue，
+  // complete 后自动发下一条，彻底消除并发写导致的失败与按钮闪烁
+  _cmdQueue: [],
+  _cmdSending: false,
+  // 15 秒扫描自动停止定时器
+  _scanTimer: null,
 
   onLoad() {
     this._deviceMap = {};
     this._bindBleListeners();
+    this._loadLastDevice();
     this._syncAddFishCooldown();
     this._cooldownTimer = setInterval(() => this._syncAddFishCooldown(), 1000);
   },
@@ -128,11 +142,43 @@ Page({
     }
     this._clearAddFishPending();
     this._clearSwapTimeout();
+    this._clearScanTimer();
+    this._cmdQueue = [];
+    this._cmdSending = false;
     this.stopScan();
     if (this.data.connected && this.data.deviceId) {
       wx.closeBLEConnection({ deviceId: this.data.deviceId });
     }
     wx.closeBluetoothAdapter();
+  },
+
+  /** 读取上次连接的设备记录（损坏/缺字段时静默忽略） */
+  _loadLastDevice() {
+    try {
+      const saved = wx.getStorageSync(LAST_DEVICE_KEY);
+      if (saved && saved.deviceId && saved.name) {
+        this.setData({ lastDevice: { deviceId: saved.deviceId, name: saved.name } });
+      }
+    } catch (e) {
+      // 本地存储不可用时忽略，走正常扫描流程
+    }
+  },
+
+  /** 成功连接后记住设备，供下次一键重连 */
+  _saveLastDevice(deviceId, name) {
+    try {
+      wx.setStorageSync(LAST_DEVICE_KEY, { deviceId, name });
+      this.setData({ lastDevice: { deviceId, name } });
+    } catch (e) {
+      // 存储失败不影响连接流程
+    }
+  },
+
+  _clearScanTimer() {
+    if (this._scanTimer) {
+      clearTimeout(this._scanTimer);
+      this._scanTimer = null;
+    }
   },
 
   _syncAddFishCooldown() {
@@ -204,7 +250,8 @@ Page({
     if (!bubu) return;
     this._bubuSupported = true;
     const mode = Number(bubu.mode) || 0;
-    const modeItem = ble.BUBU_MODES[mode] || ble.BUBU_MODES[0];
+    // BUBU_MODES 是展示顺序（逐个巡演在最前），必须按 mode 数值查找元数据
+    const modeItem = ble.getBubuModeMeta(mode);
     const bubuList = (bubu.list || []).map((k) => {
       const meta = ble.getBubuMeta(k);
       return { kind: meta.kind, name: meta.name, color: meta.color, img: meta.img };
@@ -305,7 +352,8 @@ Page({
     this._swapExpectation = { newFish: sheet.newFish, victim };
     this.setData({ swapSheet: null });
     this._armSwapTimeout();
-    this._writeCmd(ble.buildFishSwapCmd(victim.id), "");
+    // 满缸替换是关键操作：锁 UI 防连点，等这条指令真正发完再放行
+    this._enqueueCmd(ble.buildFishSwapCmd(victim.id), { lockUi: true });
   },
 
   onSwapCancel() {
@@ -314,7 +362,7 @@ Page({
     this._swapExpectation = { dropped: true, newFish: sheet.newFish };
     this.setData({ swapSheet: null });
     this._armSwapTimeout();
-    this._writeCmd(ble.buildFishDropCmd(), "");
+    this._enqueueCmd(ble.buildFishDropCmd(), { lockUi: true });
   },
 
   _armSwapTimeout() {
@@ -374,8 +422,8 @@ Page({
       let changed = false;
       for (let i = 0; i < res.devices.length; i++) {
         const d = res.devices[i];
-        if (!ble.isAsciiFishDevice(d)) continue;
-        const displayName = d.name || d.localName || "Prism-Fish";
+        if (!ble.isPrismDevice(d)) continue;
+        const displayName = d.name || d.localName || "Prism-Cube";
         this._deviceMap[d.deviceId] = {
           deviceId: d.deviceId,
           displayName,
@@ -385,7 +433,14 @@ Page({
         changed = true;
       }
       if (changed) {
-        const list = Object.values(this._deviceMap).sort((a, b) => b.rssi - a.rssi);
+        const lastId = this.data.lastDevice ? this.data.lastDevice.deviceId : "";
+        // 上次连接过的设备置顶标注，其余按信号强度降序
+        const list = Object.values(this._deviceMap)
+          .map((d) => ({ ...d, last: lastId !== "" && d.deviceId === lastId }))
+          .sort((a, b) => {
+            if (a.last !== b.last) return a.last ? -1 : 1;
+            return b.rssi - a.rssi;
+          });
         this.setData({ devices: list });
       }
     });
@@ -443,6 +498,7 @@ Page({
   _resetConnection(msg) {
     this._clearAddFishPending();
     this._clearSwapTimeout();
+    this._clearScanTimer();
     this._swapExpectation = null;
     this._gotState = false;
     this._bubuSupported = false;
@@ -450,6 +506,9 @@ Page({
       clearTimeout(this._sceneSwitchTimer);
       this._sceneSwitchTimer = null;
     }
+    // 丢弃所有还在排队的 BLE 指令，避免重连后发出过期命令
+    this._cmdQueue = [];
+    this._cmdSending = false;
     // 重连后若设备上还有没处理完的新鱼，需要重新提示
     this._promptedSwapSeq = -1;
     this._serviceId = "";
@@ -467,8 +526,8 @@ Page({
       stats: { ...DEFAULT_STATS },
       fishList: [],
       swapSheet: null,
-      bubuMode: 0,
-      bubuModeLabel: ble.BUBU_MODES[0].label,
+      bubuMode: ble.BUBU_DEFAULT_MODE,
+      bubuModeLabel: ble.getBubuModeMeta(ble.BUBU_DEFAULT_MODE).label,
       bubuList: []
     });
   },
@@ -496,6 +555,15 @@ Page({
             });
           }
         });
+        // 15 秒后自动停止扫描：省手机电量，避免忘记停止后台一直扫
+        this._clearScanTimer();
+        this._scanTimer = setTimeout(() => {
+          this._scanTimer = null;
+          if (this.data.scanning) {
+            this.stopScan();
+            wx.showToast({ title: "扫描超时已自动停止", icon: "none", duration: 1500 });
+          }
+        }, SCAN_TIMEOUT_MS);
       })
       .catch((msg) => {
         this.setData({ scanning: false, errorMsg: msg });
@@ -503,6 +571,7 @@ Page({
   },
 
   stopScan() {
+    this._clearScanTimer();
     if (!this.data.scanning) return;
     wx.stopBluetoothDevicesDiscovery({
       complete: () => {
@@ -511,11 +580,21 @@ Page({
     });
   },
 
+  /** 一键重连上次设备（iOS 重启 App 后 deviceId 可能变化，失败时提示改用搜索） */
+  onReconnectLast() {
+    const last = this.data.lastDevice;
+    if (!last || this.data.connecting || this.data.connected) return;
+    this._connectDevice(last.deviceId, last.name);
+  },
+
   onConnectDevice(e) {
     const deviceId = e.currentTarget.dataset.deviceId;
-    const name = e.currentTarget.dataset.name || "Prism-Fish";
+    const name = e.currentTarget.dataset.name || "Prism-Cube";
     if (!deviceId || this.data.connecting) return;
+    this._connectDevice(deviceId, name);
+  },
 
+  _connectDevice(deviceId, name) {
     this.stopScan();
     this.setData({
       connecting: true,
@@ -536,7 +615,12 @@ Page({
         setTimeout(() => this._discoverGatt(deviceId), 300);
       },
       fail: (err) => {
-        this._resetConnection(this._formatBleError(err, "连接设备失败"));
+        const base = this._formatBleError(err, "连接设备失败");
+        const isLastRetry = this.data.lastDevice && this.data.lastDevice.deviceId === deviceId;
+        const msg = isLastRetry
+          ? `${base}；设备地址可能已更新，请点「搜索设备」重新选择`
+          : base;
+        this._resetConnection(msg);
       }
     });
   },
@@ -550,7 +634,7 @@ Page({
         );
         if (!svc) {
           wx.closeBLEConnection({ deviceId });
-          this._resetConnection("未找到 Prism-Fish 控制服务，请确认固件版本");
+          this._resetConnection("未找到 Prism-Cube 控制服务，请确认固件版本");
           return;
         }
         this._serviceId = svc.uuid;
@@ -585,6 +669,9 @@ Page({
         this._stateCharId = stateChar.uuid;
         this._writeNoResp = !(cmdChar.properties && cmdChar.properties.write);
 
+        // GATT 全部就绪才算"记住这台设备"，下次打开小程序可一键重连
+        this._saveLastDevice(deviceId, this.data.deviceName);
+
         this.setData({
           connected: true,
           connecting: false,
@@ -618,25 +705,72 @@ Page({
     });
   },
 
+  /**
+   * 串行发送一条 BLE 指令（旧接口，保持调用点不变）。
+   * 内部走 FIFO 队列串行调度，彻底消除并发写导致的失败与按钮闪烁。
+   */
   _writeCmd(buffer, successToast) {
+    this._enqueueCmd(buffer, { toast: successToast });
+  },
+
+  /**
+   * 把一条指令追加到发送队列尾部。
+   * @param {ArrayBuffer} buffer 指令内容
+   * @param {Object} opts
+   *   - toast: 发送成功后的提示文案（可选）
+   *   - lockUi: true 时置 busy 防连点（仅关键操作如替换确认使用；
+   *     普通切换/查询不锁 UI，避免整页按钮闪灰）
+   *   - onFail: 发送失败回调（可选）
+   */
+  _enqueueCmd(buffer, opts) {
+    const options = opts || {};
     if (!this.data.connected || !this._cmdCharId) return;
-    this.setData({ busy: true, errorMsg: "" });
+    this.setData({ errorMsg: "" });
+    if (options.lockUi) {
+      this.setData({ busy: true });
+    }
+    this._cmdQueue.push({
+      buffer,
+      toast: options.toast || "",
+      lockUi: !!options.lockUi,
+      onFail: options.onFail || null
+    });
+    this._pumpCmdQueue();
+  },
+
+  /** 队列泵：空闲时取队头指令发送，complete 后自动发下一条 */
+  _pumpCmdQueue() {
+    if (this._cmdSending) return;
+    const item = this._cmdQueue.shift();
+    if (!item) return;
+    this._cmdSending = true;
     wx.writeBLECharacteristicValue({
       deviceId: this.data.deviceId,
       serviceId: this._serviceId,
       characteristicId: this._cmdCharId,
-      value: buffer,
+      value: item.buffer,
       writeType: this._writeNoResp ? "writeNoResponse" : "write",
       success: () => {
-        if (successToast) {
-          wx.showToast({ title: successToast, icon: "none", duration: 1000 });
+        if (item.toast) {
+          wx.showToast({ title: item.toast, icon: "none", duration: 1000 });
         }
       },
       fail: (err) => {
         this.setData({ errorMsg: this._formatBleError(err, "发送指令失败") });
+        if (item.onFail) {
+          item.onFail(err);
+        }
       },
       complete: () => {
-        this.setData({ busy: false });
+        this._cmdSending = false;
+        // 锁 UI 的指令发完后：若队列里还有锁 UI 的指令则保持 busy，否则放行
+        if (item.lockUi) {
+          const stillLocked = this._cmdQueue.some((q) => q.lockUi);
+          if (!stillLocked && this.data.busy) {
+            this.setData({ busy: false });
+          }
+        }
+        this._pumpCmdQueue();
       }
     });
   },
@@ -787,11 +921,13 @@ Page({
   },
 
   onBubuSelectMode(e) {
-    if (this.data.busy) return;
     const mode = Number(e.currentTarget.dataset.mode);
     if (!(mode >= 0 && mode <= 4) || mode === this.data.bubuMode) return;
-    const modeItem = ble.BUBU_MODES[mode] || ble.BUBU_MODES[0];
-    this._writeCmd(ble.buildBubuModeCmd(mode), `动作切换：${modeItem.label}`);
+    // 乐观 UI：点击立即高亮 + 更新标签（手感零延迟），
+    // 随后由设备 {"bb":...} Notify 回传真实模式校准（一致则画面无变化）
+    const modeItem = ble.getBubuModeMeta(mode);
+    this.setData({ bubuMode: mode, bubuModeLabel: modeItem.label });
+    this._enqueueCmd(ble.buildBubuModeCmd(mode), { toast: `动作切换：${modeItem.label}` });
   },
 
   onBubuTrigger(e) {
@@ -809,9 +945,11 @@ Page({
   },
 
   onRefreshStatus() {
-    this._writeCmd(ble.buildStatusCmd(), "");
-    setTimeout(() => this._writeCmd(ble.buildFishListCmd(), ""), 120);
-    setTimeout(() => this._writeCmd(ble.buildBubuQueryCmd(), ""), 240);
+    // 三条查询按顺序入队串行发送（complete 后自动发下一条），
+    // 不再用脆弱的 setTimeout 延时猜测
+    this._enqueueCmd(ble.buildStatusCmd(), {});
+    this._enqueueCmd(ble.buildFishListCmd(), {});
+    this._enqueueCmd(ble.buildBubuQueryCmd(), {});
   },
 
   onDisconnect() {

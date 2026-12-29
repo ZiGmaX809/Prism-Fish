@@ -97,7 +97,7 @@ static int64_t  s_last_notify_us = 0;
 static bool     s_started       = false;
 static TaskHandle_t s_notify_task = NULL;
 
-static char s_dev_name[24] = "Prism-Fish";
+static char s_dev_name[24] = "Prism-Cube";
 static char s_addr_str[18] = "";
 
 /* ========================================================================== */
@@ -523,7 +523,7 @@ static void start_advertising(void)
         return;
     }
 
-    /* 扫描响应包放完整设备名 "Prism-Fish-XXXX"（<= 31B） */
+    /* 扫描响应包放完整设备名 "Prism-Cube-XXXX"（<= 31B） */
     struct ble_hs_adv_fields rsp_fields;
     memset(&rsp_fields, 0, sizeof(rsp_fields));
     rsp_fields.name = (uint8_t *)s_dev_name;
@@ -573,9 +573,9 @@ static void on_ble_sync(void)
     if (rc == 0) {
         snprintf(s_addr_str, sizeof(s_addr_str), "%02X:%02X:%02X:%02X:%02X:%02X",
                  addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
-        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Fish-%02X%02X", addr[1], addr[0]);
+        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Cube-%02X%02X", addr[1], addr[0]);
     } else {
-        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Fish");
+        snprintf(s_dev_name, sizeof(s_dev_name), "Prism-Cube");
     }
     (void)ble_svc_gap_device_name_set(s_dev_name);
 

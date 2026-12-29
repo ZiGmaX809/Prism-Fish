@@ -1,6 +1,6 @@
 /**
  * @file af_board.h
- * @brief Hardware pinout, display geometry, and prism orientation constants for prism-fish.
+ * @brief Hardware pinout, display geometry, and prism orientation constants for prism-cube.
  *
  * Verified against ESP32-C3 SuperMini + 1.3" 240x240 IPS (`ST7789V`) mounted inside
  * a 45-degree optical beam-splitter prism cube (`AF_ORIENT_ROT_90` default).

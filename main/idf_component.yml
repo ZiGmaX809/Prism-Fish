@@ -1,4 +1,4 @@
 # ESP-IDF 组件管理器依赖清单（构建时自动下载到 managed_components/）
-# espressif/mdns：mDNS 协议栈，让局域网内可以通过 http://prism-fish.local 访问设备
+# espressif/mdns：mDNS 协议栈，让局域网内可以通过 http://prism-cube.local 访问设备
 dependencies:
   espressif/mdns: "^1.8.0"

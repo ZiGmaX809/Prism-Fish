@@ -1,5 +1,5 @@
 {
-  "description": "Prism-Fish BLE Control Mini Program",
+  "description": "Prism-Cube BLE Control Mini Program",
   "packOptions": {
     "ignore": [],
     "include": []
@@ -33,7 +33,7 @@
   "compileType": "miniprogram",
   "libVersion": "3.3.5",
   "appid": "wx241fffd167cc4b37",
-  "projectname": "Prism-Fish-BLE",
+  "projectname": "Prism-Cube-BLE",
   "condition": {},
   "simulatorPluginLibVersion": {},
   "editorSetting": {},

@@ -358,7 +358,7 @@ void init_serial_cli() {
 
 void print_help() {
   std::printf(
-      "\n--- prism-fish Interactive Console ---\n"
+      "\n--- prism-cube Interactive Console ---\n"
       "  help                  Show this command list\n"
       "  feed [x] [y]          Drop ASCII food pellets (*)\n"
       "  poke [x] [y]          Poke water and startle fish\n"
@@ -582,7 +582,7 @@ void handle_cli_command(char* line) {
         on_bubu_cfg_changed();
         std::printf("Bubu mode=%d (saved to NVS)\n", m);
       } else {
-        std::printf("Invalid mode (0=auto 1=breathe 2=sway 3=bounce 4=faceloop)\n");
+        std::printf("Invalid mode (0=auto 1=breathe 2=sway 3=bounce 4=parade)\n");
       }
     } else if (argc >= 2 && std::strcmp(argv[1], "act") == 0) {
       const int a = (argc >= 3) ? std::atoi(argv[2]) : 3;
@@ -625,7 +625,7 @@ void handle_cli_command(char* line) {
                   af_wifi_get_ssid_str(),
                   af_wifi_is_connected() ? "yes" : "no",
                   (af_web_get_ip_str()[0] != '\0') ? af_web_get_ip_str() : "-",
-                  af_wifi_in_setup() ? "setup (portal \"Prism-Fish-Setup\" @ http://192.168.4.1)"
+                  af_wifi_in_setup() ? "setup (portal \"Prism-Cube-Setup\" @ http://192.168.4.1)"
                                      : "sta");
       std::printf("usage: wifi <ssid> [password] | wifi off\n");
     } else if (std::strcmp(argv[1], "off") == 0) {
@@ -646,7 +646,7 @@ void handle_cli_command(char* line) {
     if (ip[0] == '\0') {
       std::printf("WiFi not connected (set SSID/password in 'idf.py menuconfig')\n");
     } else {
-      std::printf("Web feed API:\n  http://%s\n  http://prism-fish.local\n", ip);
+      std::printf("Web feed API:\n  http://%s\n  http://prism-cube.local\n", ip);
     }
   } else if (std::strcmp(argv[0], "pause") == 0) {
     s_ocean.set_paused(!s_ocean.is_paused());
@@ -730,7 +730,7 @@ void ocean_task(void* /*arg*/) {
 
 #if AF_DEBUG_SERIAL
   init_serial_cli();
-  ESP_LOGI(TAG, "prism-fish scene loop running @ 30 FPS (reset=%d, free heap=%" PRIu32 " B) | Type 'help'",
+  ESP_LOGI(TAG, "prism-cube scene loop running @ 30 FPS (reset=%d, free heap=%" PRIu32 " B) | Type 'help'",
            static_cast<int>(esp_reset_reason()),
            static_cast<uint32_t>(esp_get_free_heap_size()));
 #endif

@@ -134,7 +134,7 @@ void af_portal_stop_dns(void)
 static const char kSetupHtml[] =
     "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>Prism Fish 配网</title></head>"
+    "<title>Prism Cube 配网</title></head>"
     "<body style=\"margin:0 auto;max-width:430px;padding:22px;background:#000;"
     "color:#7df9ff;font-family:monospace\">"
     "<h2>&gt;&lt;(((o&gt; 配网</h2>"
@@ -175,7 +175,7 @@ static const char kSetupHtml[] =
     "var n=0,iv=setInterval(function(){"
     "fetch('/api/status').then(function(r){return r.json()}).then(function(s){"
     "if(s.connected){clearInterval(iv);"
-    "T.textContent='已连接! IP='+s.ip+'；之后用 http://prism-fish.local 投喂'}"
+    "T.textContent='已连接! IP='+s.ip+'；之后用 http://prism-cube.local 投喂'}"
     "else if(++n>20){clearInterval(iv);"
     "T.textContent='连接超时，请检查密码/信号后重试'}}).catch(function(){})"
     "},2000)})"

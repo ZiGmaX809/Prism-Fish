@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键烧录脚本：自动检测串口 + 自动识别 ESP32-C3 / ESP32-S3 + 烧录最新 prism-fish 固件
+# 一键烧录脚本：自动检测串口 + 自动识别 ESP32-C3 / ESP32-S3 + 烧录最新 prism-cube 固件
 #
 # 用法：
 #   ./flash.sh                  # 自动识别芯片并烧录 App（0x10000，保留 NVS 鱼缸/卜卜/方向存档）
@@ -116,8 +116,8 @@ fi
 echo "==> 芯片: $TARGET (reset=$RESET_MODE)"
 
 # 4. 可选：先编译
-BIN_APP="$SCRIPT_DIR/dist/prism-fish-${TARGET}.bin"
-BIN_MERGED="$SCRIPT_DIR/dist/prism-fish-${TARGET}-merged.bin"
+BIN_APP="$SCRIPT_DIR/dist/prism-cube-${TARGET}.bin"
+BIN_MERGED="$SCRIPT_DIR/dist/prism-cube-${TARGET}-merged.bin"
 
 if [ "$DO_BUILD" -eq 1 ] || [ ! -f "$BIN_APP" ]; then
     echo "==> 编译 ${TARGET} 固件..."
@@ -143,7 +143,7 @@ else
         0x10000 "$BIN_APP"
 fi
 
-echo "[OK] 烧录完成！设备已重启运行最新 prism-fish (${TARGET}) 固件。"
+echo "[OK] 烧录完成！设备已重启运行最新 prism-cube (${TARGET}) 固件。"
 
 # 6. 可选：打开串口监视器
 if [ "$DO_MONITOR" -eq 1 ]; then

@@ -1,12 +1,14 @@
 /**
- * Prism-Fish BLE 协议常量与编解码工具
+ * Prism-Cube BLE 协议常量与编解码工具
  * 必须与固件 main/af_ble.c 中的 UUID 保持一致。
+ * 向下兼容：同时识别旧固件的 "Prism-Fish" 广播名（UUID 未变，可直接互连）。
  */
 
 const SERVICE_UUID = "41460001-6669-7368-626C-653030303031";
 const CMD_CHAR_UUID = "41460002-6669-7368-626C-653030303031";
 const STATE_CHAR_UUID = "41460003-6669-7368-626C-653030303031";
-const DEVICE_NAME_PREFIX = "Prism-Fish";
+/** 兼容的广播名前缀：新固件 Prism-Cube + 旧固件 Prism-Fish */
+const DEVICE_NAME_PREFIXES = ["Prism-Cube", "Prism-Fish"];
 
 /** 鱼缸容量上限的兜底值：旧固件的状态里没有 fm 字段时使用 */
 const DEFAULT_FISH_MAX = 8;
@@ -22,18 +24,33 @@ const BUBU_MASCOTS = [
   { kind: 4, name: "蓝卜卜", color: "#18A6E2", img: "/images/bubu/bubu-4.png" }
 ];
 
-/** 卜卜乐园动作模式（与固件 bubu_scene::ActionMode 一致） */
+/** 卜卜乐园动作模式（与固件 bubu_scene::ActionMode 一致；mode 数值即固件枚举值）
+ *  「逐个巡演」是出厂默认模式，放在列表最前面作为通栏特色卡片展示 */
 const BUBU_MODES = [
+  { mode: 4, label: "逐个巡演", desc: "蹦跳进场 → 站立呼吸微表情 → 蹦跳换下位", featured: true },
   { mode: 0, label: "自动轮播", desc: "呼吸 · 摇晃 · 蹦跳自动循环" },
   { mode: 1, label: "站立呼吸", desc: "柔和微压呼吸律动" },
   { mode: 2, label: "荧光摇晃", desc: "左右摇晃 + 荧光棒同频挥舞" },
-  { mode: 3, label: "蹦蹦跳跳", desc: "蓄力起跳 + 弹性落地回弹" },
-  { mode: 4, label: "全屏表情", desc: "全屏卜卜底色 · 只循环播放表情" }
+  { mode: 3, label: "蹦蹦跳跳", desc: "蓄力起跳 + 弹性落地回弹" }
 ];
+
+/** 出厂默认动作模式 = 逐个巡演（与固件 bubu_scene::init 一致） */
+const BUBU_DEFAULT_MODE = 4;
 
 function getBubuMeta(kind) {
   const k = Number(kind);
   return BUBU_MASCOTS[k] || BUBU_MASCOTS[0];
+}
+
+/** 按模式数值取元数据（BUBU_MODES 是展示顺序，不能按数组下标索引） */
+function getBubuModeMeta(mode) {
+  const m = Number(mode);
+  for (let i = 0; i < BUBU_MODES.length; i++) {
+    if (BUBU_MODES[i].mode === m) {
+      return BUBU_MODES[i];
+    }
+  }
+  return BUBU_MODES[0];
 }
 
 function normalizeUuid(uuid) {
@@ -70,12 +87,14 @@ function bufferToString(buf) {
 }
 
 /**
- * 判断广播设备是否属于 Prism-Fish
+ * 判断广播设备是否属于 Prism-Cube / Prism-Fish（广播名前缀或 Service UUID 任一命中）
  */
-function isAsciiFishDevice(device) {
+function isPrismDevice(device) {
   const name = device.name || device.localName || "";
-  if (name.indexOf(DEVICE_NAME_PREFIX) === 0) {
-    return true;
+  for (let i = 0; i < DEVICE_NAME_PREFIXES.length; i++) {
+    if (name.indexOf(DEVICE_NAME_PREFIXES[i]) === 0) {
+      return true;
+    }
   }
   const uuids = device.advertisServiceUUIDs || [];
   for (let i = 0; i < uuids.length; i++) {
@@ -85,6 +104,9 @@ function isAsciiFishDevice(device) {
   }
   return false;
 }
+
+/** 兼容旧调用别名：外部若引用 isAsciiFishDevice 仍可正常工作 */
+const isAsciiFishDevice = isPrismDevice;
 
 const RARITY_META = {
   0: { code: "N", label: "普通", pct: "60%", cls: "rarity-n" },
@@ -357,10 +379,13 @@ module.exports = {
   BUBU_MAX_COUNT,
   BUBU_MASCOTS,
   BUBU_MODES,
+  BUBU_DEFAULT_MODE,
   getBubuMeta,
+  getBubuModeMeta,
   getFishMeta,
   formatCooldown,
   normalizeUuid,
+  isPrismDevice,
   isAsciiFishDevice,
   parseStateBuffer,
   parseBleMessage,

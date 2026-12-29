@@ -1,6 +1,7 @@
 /**
  * @file bubu_scene.cpp
- * @brief 卜卜乐园场景实现：纯整数参数化几何渲染 + 30 FPS 弹性动画 + 同步荧光棒应援。
+ * @brief 卜卜乐园场景实现：纯整数参数化几何渲染 + 30 FPS 弹性动画 + 同步荧光棒应援
+ *        + 「逐个巡演」剧场状态机（一只接一只大号卜卜蹦跳进出场的出厂默认模式）。
  *
  * 严格遵循零浮点、零堆分配、零 OS 依赖约束，与 ascii_ocean / xmas_scene 共享同一条带 DMA 管线。
  */
@@ -17,7 +18,6 @@ namespace {
 using ascii_ocean::StripRect;
 using ascii_ocean::abs_i32;
 using ascii_ocean::clamp_i32;
-using ascii_ocean::cos64_q8;
 using ascii_ocean::max_i32;
 using ascii_ocean::min_i32;
 using ascii_ocean::sin64_q8;
@@ -50,23 +50,6 @@ constexpr Rgb8 kColRedIris    { 14, 168,  90}; ///< 红卜卜绿虹膜 #0EA85A
 constexpr Rgb8 kColGreenIris  {242,  90,  60}; ///< 绿卜卜橘红虹膜 #F25A3C
 constexpr Rgb8 kColYellowIris {255, 134, 184}; ///< 黄卜卜粉虹膜/半眯眼皮 #FF86B8
 constexpr Rgb8 kColBlueFrame  {248, 224,  34}; ///< 蓝卜卜黄框眼镜 #F8E022
-
-/** 全屏表情循环模式（kFaceLoop）的径向渐变背景规格（黄底纯色无渐变） */
-struct FaceBgSpec {
-  Rgb8   edge;    ///< 边缘底色
-  Rgb8   center;  ///< 亮心颜色
-  int16_t cx;     ///< 亮心 X
-  int16_t cy;     ///< 亮心 Y
-  bool   flat;    ///< true = 整屏纯色填充（黄卜卜）
-};
-
-constexpr FaceBgSpec kFaceBg[5] = {
-    {{255, 140, 194}, {255, 176, 214}, 120, 215, false}, ///< 0 粉：亮心 #FFB0D6 在底部中下
-    {{242,  82,  58}, {255, 118,  94}, 120, 118, false}, ///< 1 红：亮心 #FF765E
-    {{ 14, 158,  82}, { 32, 189, 104}, 120, 118, false}, ///< 2 绿：亮心 #20BD68
-    {{244, 218,  28}, {244, 218,  28}, 120, 118, true }, ///< 3 黄：纯色 #F4DA1C 无渐变
-    {{ 24, 166, 228}, { 60, 192, 245}, 120, 118, false}, ///< 4 蓝：亮心 #3CC0F5
-};
 
 /** 荧光棒与粒子应援色盘（对应 5 位卜卜色 + 冰青霓虹） */
 constexpr Rgb8 kNeonCols[6] = {
@@ -159,10 +142,8 @@ inline bool in_round_rect(int32_t px, int32_t py,
  *   - 采样点被嘴部 bbox 约束在 |w| <= ~250；最长段 |v| = sqrt(8356) ≈ 91
  *     => c1 = w·v <= 250*91 ≈ 22800
  *   - 最短段 len2 = 720 => inv_q22 = 5827；c1 * inv_q22 <= 22800*5827 ≈ 133M << 2^31 ✓
- *   - 投影 vx * t_q22：t_q22 <= c1*inv_q22 <= 133M，vx <= 90 => 12G？
- *     注意 t_q22 先 >> 22 再乘：实际写法为 (vx * (t_q22 >> 10)) >> 12 不必——
- *     直接 (vx * t_q22) 需保证 t_q22 <= 2^22（c2 <= c1 时已走端点分支，
- *     此分支内 t_q22 = c1/len2 * 2^22 <= 2^22 = 4.19M）=> vx * t_q22 <= 90 * 4.19M ≈ 377M ✓
+ *   - 投影 vx * t_q22：t_q22 先 >> 22 再乘（c2 <= c1 时已走端点分支，
+ *     此分支内 t_q22 = c1/len2 * 2^22 <= 2^22 = 4.19M）=> vx * t_q22 <= 377M ✓
  */
 struct SegPrecomp {
   int16_t ax;
@@ -229,44 +210,6 @@ constexpr SegPrecomp kSegYellow[1] = {
 };
 
 /* ========================================================================== */
-/* 全屏映射 constexpr 常量表：240x240 <-> 归一化 [-256, +256]（112px = 256）  */
-/*   nx(px) = (px - 120) * 512 / 224；相邻差恒为 +2/+3，供行内增量步进        */
-/* ========================================================================== */
-
-struct NxTables {
-  int16_t nx[240];   ///< 归一化 x 坐标
-  uint8_t step[240]; ///< 0 = 与下一位差 +2，1 = 差 +3（末位填 0，扫描循环不会读到）
-};
-
-constexpr NxTables make_nx_tables() {
-  NxTables t{};
-  for (int32_t i = 0; i < 240; ++i) {
-    t.nx[i] = static_cast<int16_t>(((i - 120) * 512) / 224);
-  }
-  for (int32_t i = 0; i + 1 < 240; ++i) {
-    t.step[i] = (t.nx[i + 1] - t.nx[i] == 3) ? 1u : 0u;
-  }
-  t.step[239] = 0u;
-  return t;
-}
-
-constexpr NxTables kNx = make_nx_tables();
-
-struct NyTable {
-  int16_t ny[240];
-};
-
-constexpr NyTable make_ny_table() {
-  NyTable t{};
-  for (int32_t i = 0; i < 240; ++i) {
-    t.ny[i] = static_cast<int16_t>(((i - 120) * 512) / 224);
-  }
-  return t;
-}
-
-constexpr NyTable kNy = make_ny_table();
-
-/* ========================================================================== */
 /* 5 位卜卜的归一化模型空间着色器（坐标范围 [-256, +256]，半径 = 256）        */
 /*                                                                           */
 /* 优化版：接收帧级预计算的 PreparedExpr，内循环零除法/零三角查表/零打包。    */
@@ -274,7 +217,7 @@ constexpr NyTable kNy = make_ny_table();
 /*   蓝: c0=镜框 c1=眼白 c2=瞳孔/嘴   粉: c0=眼白 c1=虹膜 c2=嘴              */
 /*   绿: c0=眼白 c1=虹膜 c2=嘴       黄: c0=眼白/嘴白 c1=虹膜 c2=嘴缝缺口   */
 /*   红: c0=眼白 c1=虹膜 c2=嘴                                              */
-/* 返回 0 = 非五官像素（圆球模式填球体底色，全屏模式保留渐变背景）。         */
+/* 返回 0 = 非五官像素（圆球模式填球体底色）。                               */
 /* ========================================================================== */
 
 /** 判定偏移量 (dx, dy) 是否在椭圆内（以中心为原点，避免重复减法） */
@@ -603,6 +546,24 @@ constexpr SlotLayout kLayout5[5] = {
 };
 
 /* ========================================================================== */
+/* 逐个巡演（kParade）的舞台与蹦跳常量                                        */
+/* ========================================================================== */
+
+/** 巡演主角的舞台规格：大号卜卜居中站立 */
+constexpr int16_t kParadeRadius  = 52;
+constexpr int16_t kParadeFootY   = 168;
+constexpr int16_t kParadeCenterX = 120;
+
+/** 每一跳的帧数（18 帧 = 0.6s）；一段完整进/离场 = 3 跳 = 54 帧 = 1.8s */
+constexpr uint32_t kParadeHopFrames   = 18u;
+constexpr uint32_t kParadeTravelFrames = 54u;
+
+/** 进场 3 跳的水平落点：-58 -> +1 -> +60 -> +120（舞台正中央） */
+constexpr int32_t kParadeEnterX[4] = {-58, 1, 60, 120};
+/** 离场 3 跳的水平落点：120 -> 179 -> 238 -> 298（完全跳出屏幕右侧） */
+constexpr int32_t kParadeExitX[4]  = {120, 179, 238, 298};
+
+/* ========================================================================== */
 /* 微表情关键帧插值辅助（纯整数，Q16 定点，无浮点无除法热点）                 */
 /* ========================================================================== */
 
@@ -625,20 +586,6 @@ inline int32_t kf_line(int32_t t, int32_t t0, int32_t t1, int32_t v0, int32_t v1
 }
 
 /**
- * 逐字段比较两帧微表情参数是否完全相等（静止凝视/停留帧检测）。
- * 全部 13 个字段相等 ⟹ build_prepared 产物（矩阵/颜色/包围盒）逐位一致
- * ⟹ 全屏表情画面与上一帧逐像素相同 ⟹ 不需要标任何脏区。
- */
-inline bool expr_params_equal(const ExprParams& a, const ExprParams& b) {
-  return a.head_dx == b.head_dx && a.head_dy == b.head_dy &&
-         a.head_tilt_q2 == b.head_tilt_q2 && a.eye_dx == b.eye_dx &&
-         a.eye_dy == b.eye_dy && a.eye_scale_y == b.eye_scale_y &&
-         a.pupil_dx == b.pupil_dx && a.pupil_dy == b.pupil_dy &&
-         a.pupil_scale == b.pupil_scale && a.mouth_dx == b.mouth_dx &&
-         a.mouth_dy == b.mouth_dy && a.mouth_tilt_q2 == b.mouth_tilt_q2;
-}
-
-/**
  * 分段关键帧曲线：kts/kvs 为递增关键帧时间点与数值（points 个），
  * 区间外钳位端点值。smooth = true 用 S 曲线（柔软），false 用直线（利落）。
  */
@@ -655,10 +602,10 @@ inline int32_t kf_curve(int32_t t, const int32_t* kts, const int32_t* kvs,
 }
 
 /* ========================================================================== */
-/* 帧级预计算（PreparedExpr）：矩阵合成 / 颜色打包 / 倒数 / 屏幕包围盒        */
+/* 帧级预计算（PreparedExpr）：矩阵合成 / 颜色打包 / 倒数 / 模型包围盒        */
 /* ========================================================================== */
 
-/** 五官两层包围盒 nominal 定义（face 坐标，含安全余量；绿眼区动态另加偏移外扩） */
+/** 五官包围盒 nominal 定义（face 坐标，含安全余量；绿眼区动态另加偏移外扩） */
 constexpr int32_t kFeatEyeBox[5][4] = {
     {-106, -152, 106,    8}, // 0 粉：眼 y -144..0
     {-146,  -94, 146,   34}, // 1 红：眼 y -86..26
@@ -680,51 +627,12 @@ constexpr int32_t kFeatMouthBox[5][4] = {
 constexpr bool kMouthUsesMouthMat[5] = {true, false, false, false, true};
 
 /**
- * 把 nominal face 空间矩形映射到屏幕像素包围盒。
- * 渲染层坐标流是 屏幕(px,py) → nx/ny → 正向矩阵 A + fo → face 坐标，
- * 因此包围盒必须经**逆矩阵 A^-1** 从 face 空间反投影回 nx/ny 空间
- * （矩阵含旋转时正逆投影结果不同，用正向会裁掉边缘像素）。
- * 最后映射 nx → 屏幕 x = 120 + nx*7/16（224px = 512 units），加 3px 保守余量。
- */
-inline void project_box(const int32_t box[4],
-                        int32_t m00, int32_t m01, int32_t m10, int32_t m11,
-                        int32_t ofx, int32_t ofy,
-                        int16_t* bx0, int16_t* bx1, int16_t* by0, int16_t* by1) {
-  /* 逆矩阵推导：fx_num = nx*m00 + ny*m01 + ofx（Q10 分子）。
-   * 令 dx10 = (fx<<10) - ofx、dy10 = (fy<<10) - ofy（把 face 坐标升到分子级），
-   * 则 [m00 m01; m10 m11]·[nx;ny] = [dx10;dy10]，解线性方程组：
-   *   nx = ( m11*dx10 - m01*dy10) / det
-   *   ny = (-m10*dx10 + m00*dy10) / det，det = m00*m11 - m01*m10（≈1024^2 > 0）
-   * 溢出界：|dx10| ≤ ~250K，乘 m11 ≤ 1024 → 每项 ≤ 2.6e8，int32 安全。 */
-  const int32_t det = m00 * m11 - m01 * m10;
-  int32_t xmin = 2147483647;
-  int32_t xmax = -2147483647;
-  int32_t ymin = 2147483647;
-  int32_t ymax = -2147483647;
-  for (int32_t i = 0; i < 4; ++i) {
-    const int32_t fx = (i & 1) ? box[2] : box[0]; // face 空间角点
-    const int32_t fy = (i & 2) ? box[3] : box[1];
-    const int32_t dx10 = fx * 1024 - ofx; // 乘法而非左移：fx 可为负，左移负数是 UB
-    const int32_t dy10 = fy * 1024 - ofy;
-    const int32_t nx = (m11 * dx10 - m01 * dy10) / det;
-    const int32_t ny = (m00 * dy10 - m10 * dx10) / det;
-    const int32_t px = 120 + ((nx * 7) >> 4);
-    const int32_t py = 120 + ((ny * 7) >> 4);
-    xmin = min_i32(xmin, px);
-    xmax = max_i32(xmax, px);
-    ymin = min_i32(ymin, py);
-    ymax = max_i32(ymax, py);
-  }
-  *bx0 = static_cast<int16_t>(clamp_i32(xmin - 3, 0, 239));
-  *bx1 = static_cast<int16_t>(clamp_i32(xmax + 3, 0, 239));
-  *by0 = static_cast<int16_t>(clamp_i32(ymin - 3, 0, 239));
-  *by1 = static_cast<int16_t>(clamp_i32(ymax + 3, 0, 239));
-}
-
-/**
  * 把 nominal face 空间矩形逆投影到归一化模型坐标 (ux, uy) 的粗包围盒。
- * 与 project_box 同一套逆矩阵推导，但直接输出模型坐标（不做 nx→屏幕映射），
- * 供舞台圆球模式 draw_mascot_strip 对五官外像素做快速拒判。
+ * 推导：fx_num = nx*m00 + ny*m01 + ofx（Q10 分子）。令 dx10 = (fx<<10) - ofx、
+ * dy10 = (fy<<10) - ofy（把 face 坐标升到分子级），则 [m00 m01; m10 m11]·[nx;ny]
+ * = [dx10;dy10]，解线性方程组得 nx/ny（det = m00*m11 - m01*m10 ≈ 1024^2 > 0）。
+ * 溢出界：|dx10| <= ~250K，乘 m11 <= 1024 -> 每项 <= 2.6e8，int32 安全。
+ * 输出直接为模型坐标（不做屏幕映射），供 draw_mascot_strip 对五官外像素快速拒判。
  * 外扩 10 单位余量：覆盖 Q10 旋转舍入与线段/椭圆边界采样误差。
  */
 inline void project_box_model(const int32_t box[4],
@@ -739,7 +647,7 @@ inline void project_box_model(const int32_t box[4],
   for (int32_t i = 0; i < 4; ++i) {
     const int32_t fx = (i & 1) ? box[2] : box[0]; // face 空间角点
     const int32_t fy = (i & 2) ? box[3] : box[1];
-    const int32_t dx10 = fx * 1024 - ofx;
+    const int32_t dx10 = fx * 1024 - ofx; // 乘法而非左移：fx 可为负，左移负数是 UB
     const int32_t dy10 = fy * 1024 - ofy;
     const int32_t nx = (m11 * dx10 - m01 * dy10) / det;
     const int32_t ny = (m00 * dy10 - m10 * dx10) / det;
@@ -766,8 +674,8 @@ inline void pack_color_pair(const Rgb8& c, bool be,
  *   - 合成 face 矩阵（内建歪头角 x head_tilt，单次旋转）并把 head 平移并入常量；
  *   - 合成 mouth 矩阵（绕 (0,106) 支点）；
  *   - 预打包全部五官/球体颜色（正常 + 收边两套）；
- *   - 预计算眼睛压扁倒数与 x 步进系数；
- *   - 投影两层五官包围盒到屏幕像素。
+ *   - 预计算眼睛压扁倒数；
+ *   - 逆投影五官粗包围盒到归一化模型坐标（快速拒判用）。
  */
 inline PreparedExpr build_prepared(MascotKind kind, const ExprParams& ep, bool be) {
   PreparedExpr pp;
@@ -848,16 +756,6 @@ inline PreparedExpr build_prepared(MascotKind kind, const ExprParams& ep, bool b
     pp.mo_y = ep.mouth_dy * -1024;
   }
 
-  /* ---- 扫描行 x 步进系数（nx 每像素 +2/+3） ---- */
-  pp.d00[0] = 2 * pp.m00;
-  pp.d00[1] = 3 * pp.m00;
-  pp.d10[0] = 2 * pp.m10;
-  pp.d10[1] = 3 * pp.m10;
-  pp.dc00[0] = 2 * pp.mc00;
-  pp.dc00[1] = 3 * pp.mc00;
-  pp.dc10[0] = 2 * pp.mc10;
-  pp.dc10[1] = 3 * pp.mc10;
-
   /* ---- 眼睛压扁倒数与偏移参数 ---- */
   pp.eye_scale_y = ep.eye_scale_y;
   pp.eye_inv_q18 = (ep.eye_scale_y == 256) ? 0 : ((256 << 18) / ep.eye_scale_y);
@@ -867,25 +765,7 @@ inline PreparedExpr build_prepared(MascotKind kind, const ExprParams& ep, bool b
   pp.pupil_dy = ep.pupil_dy;
   pp.pupil_scale = ep.pupil_scale;
 
-  /* ---- 两层包围盒投影到屏幕像素 ---- */
-  // 绿卜卜眼区随急闪 eye_dx/eye_dy 外扩（nominal 单位）
-  int32_t eye_box[4] = {kFeatEyeBox[k][0], kFeatEyeBox[k][1],
-                        kFeatEyeBox[k][2], kFeatEyeBox[k][3]};
-  if (kind == MascotKind::kGreen) {
-    if (pp.eye_dx < 0) eye_box[0] += pp.eye_dx - 2; else eye_box[2] += pp.eye_dx + 2;
-    if (pp.eye_dy < 0) eye_box[1] += pp.eye_dy - 2; else eye_box[3] += pp.eye_dy + 2;
-  }
-  project_box(eye_box, pp.m00, pp.m01, pp.m10, pp.m11, pp.fo_x, pp.fo_y,
-              &pp.eye_x0, &pp.eye_x1, &pp.eye_y0, &pp.eye_y1);
-  if (kMouthUsesMouthMat[k]) {
-    project_box(kFeatMouthBox[k], pp.mc00, pp.mc01, pp.mc10, pp.mc11, pp.mo_x, pp.mo_y,
-                &pp.mouth_x0, &pp.mouth_x1, &pp.mouth_y0, &pp.mouth_y1);
-  } else {
-    project_box(kFeatMouthBox[k], pp.m00, pp.m01, pp.m10, pp.m11, pp.fo_x, pp.fo_y,
-                &pp.mouth_x0, &pp.mouth_x1, &pp.mouth_y0, &pp.mouth_y1);
-  }
-
-  /* ---- 归一化模型坐标的五官粗包围盒（舞台圆球快速拒判用） ----
+  /* ---- 归一化模型坐标的五官粗包围盒（圆球快速拒判用） ----
    * 眼盒走 face 矩阵逆投影，嘴盒按各卜卜实际使用的矩阵逆投影，最后取并集。 */
   {
     int16_t ux0 = 256;
@@ -896,6 +776,13 @@ inline PreparedExpr build_prepared(MascotKind kind, const ExprParams& ep, bool b
     int16_t tx1 = 0;
     int16_t ty0 = 0;
     int16_t ty1 = 0;
+    // 绿卜卜眼区随急闪 eye_dx/eye_dy 外扩（nominal 单位）
+    int32_t eye_box[4] = {kFeatEyeBox[k][0], kFeatEyeBox[k][1],
+                          kFeatEyeBox[k][2], kFeatEyeBox[k][3]};
+    if (kind == MascotKind::kGreen) {
+      if (pp.eye_dx < 0) eye_box[0] += pp.eye_dx - 2; else eye_box[2] += pp.eye_dx + 2;
+      if (pp.eye_dy < 0) eye_box[1] += pp.eye_dy - 2; else eye_box[3] += pp.eye_dy + 2;
+    }
     project_box_model(eye_box, pp.m00, pp.m01, pp.m10, pp.m11, pp.fo_x, pp.fo_y,
                       &tx0, &tx1, &ty0, &ty1);
     ux0 = static_cast<int16_t>(min_i32(ux0, tx0));
@@ -922,71 +809,14 @@ inline PreparedExpr build_prepared(MascotKind kind, const ExprParams& ep, bool b
 }
 
 /**
- * 扫描行内一个连续 x 区间的【眼睛层】求值 + 写像素（全屏表情循环专用）。
- * 行内坐标用增量步进：nx = 2*(px-120) 再按 kNx.step 每像素 +2/+3，因此
- * nx*m00 可以用累加器精确推进（无浮点无漂移），彻底消除每像素旋转乘法。
- * 行首做 2 次乘法建立累加器，之后每像素仅 2 次加法 + 2 次移位 + 查色。
- * 只判定眼睛/眼镜，不再顺带求值嘴巴（原实现同一行重复着色 2 次的热点）。
+ * 标记一个屏幕像素矩形为脏区；完全在屏外的框直接跳过（进/离场跳到屏外时
+ * 不允许把 clamp 后的边角列误标成脏区），部分在屏内则 clamp 到屏幕范围。
  */
-inline void fill_eye_run(uint16_t* out, const PreparedExpr& pp, MascotKind kind,
-                         int32_t ny, int32_t px_start, int32_t px_end) {
-  const int32_t nx0 = kNx.nx[px_start];
-  int32_t a00 = static_cast<int32_t>(nx0) * pp.m00; // nx * m00 累加器
-  int32_t a10 = static_cast<int32_t>(nx0) * pp.m10; // nx * m10 累加器
-  const int32_t c01 = ny * pp.m01;                  // ny * m01 行常量
-  const int32_t c11 = ny * pp.m11;                  // ny * m11 行常量
-  for (int32_t px = px_start; px <= px_end; ++px) {
-    const uint8_t st = kNx.step[px];
-    const int32_t fx = (a00 + c01 + pp.fo_x) >> 10;
-    const int32_t fy = (a10 + c11 + pp.fo_y) >> 10;
-    const uint16_t col = eval_eye_packed(kind, pp, false, fx, fy);
-    if (col != 0u) out[px - px_start] = col;
-    a00 += pp.d00[st];
-    a10 += pp.d10[st];
-  }
-}
-
-/**
- * 扫描行内一个连续 x 区间的【嘴巴层】求值 + 写像素（全屏表情循环专用）。
- * 模板参数 kUseMouthMat：粉/蓝的嘴走独立 mouth 矩阵（需要额外累加器），
- * 绿/黄/红的嘴直接用 face 坐标（省两组累加器）。
- * 注意：调用方保证先跑嘴巴层、再跑眼睛层覆盖，与原「眼睛优先」遮挡语义一致。
- */
-template <bool kUseMouthMat>
-inline void fill_mouth_run(uint16_t* out, const PreparedExpr& pp, MascotKind kind,
-                           int32_t ny, int32_t px_start, int32_t px_end) {
-  const int32_t nx0 = kNx.nx[px_start];
-  int32_t a00 = static_cast<int32_t>(nx0) * pp.m00; // face 坐标累加器（绿/黄/红嘴用）
-  int32_t a10 = static_cast<int32_t>(nx0) * pp.m10;
-  const int32_t c01 = ny * pp.m01;
-  const int32_t c11 = ny * pp.m11;
-  int32_t b00 = 0;
-  int32_t b10 = 0;
-  if (kUseMouthMat) {
-    b00 = static_cast<int32_t>(nx0) * pp.mc00; // mouth 矩阵坐标累加器
-    b10 = static_cast<int32_t>(nx0) * pp.mc10;
-  }
-  const int32_t c21 = ny * pp.mc01;
-  const int32_t c31 = ny * pp.mc11;
-  for (int32_t px = px_start; px <= px_end; ++px) {
-    const uint8_t st = kNx.step[px];
-    const int32_t fx = (a00 + c01 + pp.fo_x) >> 10;
-    const int32_t fy = (a10 + c11 + pp.fo_y) >> 10;
-    int32_t mx = fx;
-    int32_t my = fy;
-    if (kUseMouthMat) {
-      mx = (b00 + c21 + pp.mo_x) >> 10;
-      my = (b10 + c31 + pp.mo_y) >> 10;
-    }
-    const uint16_t col = eval_mouth_packed(kind, pp, false, fx, fy, mx, my);
-    if (col != 0u) out[px - px_start] = col;
-    a00 += pp.d00[st];
-    a10 += pp.d10[st];
-    if (kUseMouthMat) {
-      b00 += pp.dc00[st];
-      b10 += pp.dc10[st];
-    }
-  }
+inline void mark_box_px(ascii_ocean::DirtyTracker& dirty,
+                        int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+  if (x1 < 0 || x0 > 239 || y1 < 0 || y0 > 239) return;
+  dirty.mark_rect_px(clamp_i32(x0, 0, 239), clamp_i32(y0, 0, 239),
+                     clamp_i32(x1, 0, 239), clamp_i32(y1, 0, 239));
 }
 
 } // namespace
@@ -1161,29 +991,27 @@ void BubuScene::init(const ascii_ocean::BoardGeometry& geom,
     sticks_[i].intensity = 150u;
   }
 
-  mode_ = ActionMode::kAuto;
+  // 出厂默认常驻模式：逐个巡演（开箱切到卜卜乐园就是超萌逐个蹦跳巡演！）
+  mode_ = ActionMode::kParade;
   trigger_act_ = ActionMode::kBreathe;
   trigger_rem_ = 0u;
   trigger_tick_ = 0u;
   mode_tick_ = 0u;
   tick_ = 0u;
-  face_seq_idx_ = 0u;
-  face_frame_ = 0u;
+  parade_phase_ = 0u;
+  parade_tick_ = 0u;
+  parade_idx_ = 0u;
 
   // 增量脏区快照复位：首帧走 mark_all 整屏重刷，prev 快照随后逐步建立
-  prev_face_valid_ = false;
   prev_stage_valid_ = false;
-  prev_face_kind_ = 0xFFu;
-  prev_face_ep_ = ExprParams{};
-  prev_face_ex0_ = 0;  prev_face_ex1_ = -1;
-  prev_face_ey0_ = 0;  prev_face_ey1_ = -1;
-  prev_face_mx0_ = 0;  prev_face_mx1_ = -1;
-  prev_face_my0_ = 0;  prev_face_my1_ = -1;
+  prev_parade_valid_ = false;
+  prev_active_parade_ = false;
   for (size_t i = 0u; i < kParticleMax; ++i) {
     prev_sparks_[i] = Spark{};
   }
 
   reset_default_roster();
+  reset_parade_slot();
   dirty_.mark_all();
 }
 
@@ -1211,8 +1039,13 @@ void BubuScene::relayout() {
   }
 }
 
-/** 重建全屏表情循环的播放序列：全家福按视频节奏，自定义列表按用户顺序 */
-void BubuScene::rebuild_face_order() {
+/**
+ * 重建逐个巡演的登场序列：列表正好是 5 位不同卜卜（默认全家福）时按
+ * 蓝(4) -> 粉(0) -> 绿(2) -> 黄(3) -> 红(1) 的展示节奏轮流登场；
+ * 用户在小程序自定义删减或重复添加时，按用户当前列表 mascots_[0..count_-1]
+ * 顺序轮流登场。
+ */
+void BubuScene::rebuild_parade_order() {
   static const uint8_t kShowcase[kMaxMascots] = {4u, 0u, 2u, 3u, 1u}; // 蓝->粉->绿->黄->红
   bool full_family = (count_ == kMaxMascots);
   if (full_family) {
@@ -1220,7 +1053,7 @@ void BubuScene::rebuild_face_order() {
     for (size_t i = 0u; i < count_; ++i) {
       const uint8_t k = static_cast<uint8_t>(mascots_[i].kind) % 5u;
       if (seen[k]) {
-        full_family = false; // 有重复同款，按自定义列表顺序播
+        full_family = false; // 有重复同款，按自定义列表顺序巡演
         break;
       }
       seen[k] = true;
@@ -1228,100 +1061,50 @@ void BubuScene::rebuild_face_order() {
   }
   if (full_family) {
     for (size_t i = 0u; i < kMaxMascots; ++i) {
-      face_order_[i] = kShowcase[i];
+      parade_order_[i] = kShowcase[i];
     }
-    face_len_ = static_cast<uint8_t>(kMaxMascots);
+    parade_len_ = static_cast<uint8_t>(kMaxMascots);
   } else {
     for (size_t i = 0u; i < count_; ++i) {
-      face_order_[i] = static_cast<uint8_t>(mascots_[i].kind) % 5u;
+      parade_order_[i] = static_cast<uint8_t>(mascots_[i].kind) % 5u;
     }
-    face_len_ = static_cast<uint8_t>(count_);
+    parade_len_ = static_cast<uint8_t>(count_);
   }
-  if (face_seq_idx_ >= face_len_) face_seq_idx_ = 0u;
+  if (parade_idx_ >= parade_len_) parade_idx_ = 0u;
 }
 
-/** 当前全屏表情循环正在播放的卜卜种类 */
-MascotKind BubuScene::current_face_kind() const {
-  if (face_len_ == 0u) return MascotKind::kPink;
-  const uint8_t idx = (face_seq_idx_ < face_len_) ? face_seq_idx_ : 0u;
-  return static_cast<MascotKind>(face_order_[idx] % 5u);
+/** 当前巡演轮到登场的卜卜种类 */
+MascotKind BubuScene::current_parade_kind() const {
+  if (parade_len_ == 0u) return MascotKind::kPink;
+  const uint8_t idx = (parade_idx_ < parade_len_) ? parade_idx_ : 0u;
+  return static_cast<MascotKind>(parade_order_[idx] % 5u);
 }
 
-/**
- * 重建全屏背景渐变缓存（仅在 current_face_kind() 切换或 init() 时调用）。
- * 渐变 T = clamp(base_t(py) - term_x(px))：横纵两个「1-距离」项分别只随 px/py
- * 变化，因此各自预烘焙成 240 项直查表；最终 257 项 RGB565 打包 LUT 一次除法。
- * 纯色黄（flat）只存单个打包色。
- */
-void BubuScene::rebuild_bg_cache(MascotKind kind) {
-  const uint8_t k = static_cast<uint8_t>(kind) % 5u;
-  bg_flat_ = kFaceBg[k].flat;
-  bg_cached_kind_ = k;
-  if (kFaceBg[k].flat) {
-    const Rgb8& c = kFaceBg[k].center;
-    bg_flat_color_ = pack_rgb565(c.r, c.g, c.b, be_);
-    return;
-  }
-  const int32_t cx = kFaceBg[k].cx;
-  const int32_t cy = kFaceBg[k].cy;
-  /* 找画布 4 角中离渐变中心最远的角，其 T=0，据此确定归一化分母 d2_max
-   * （角坐标 0/239，与旧版逐帧公式位级一致） */
-  int32_t d2_max = 0;
-  for (int32_t i = 0; i < 4; ++i) {
-    const int32_t dx = (i & 1) ? (239 - cx) : cx;
-    const int32_t dy = (i & 2) ? (239 - cy) : cy;
-    const int32_t d2 = dx * dx + dy * dy;
-    if (d2 > d2_max) d2_max = d2;
-  }
-  /* 横纵两个平方项分别只随 px/py 变化：term_x[px] = (px-cx)^2*256/d2_max（截断，
-   * 与旧版逐帧 term[d] 公式位级一致），超界保护到 256 */
-  for (int32_t p = 0; p < 240; ++p) {
-    const int32_t qx = (p - cx) * (p - cx);
-    const int32_t qy = (p - cy) * (p - cy);
-    const int32_t tx = (qx * 256) / d2_max;
-    const int32_t ty = (qy * 256) / d2_max;
-    bg_term_x_[p] = static_cast<uint16_t>((tx > 256) ? 256 : tx);
-    bg_term_y_[p] = static_cast<uint16_t>((ty > 256) ? 256 : ty);
-  }
-  /* 渐变 LUT：t∈0..256 → edge + t/256*(center-edge)（t=256 即中心最亮色） */
-  const Rgb8& cc = kFaceBg[k].center;
-  const Rgb8& ce = kFaceBg[k].edge;
-  const int32_t dr = cc.r - ce.r;
-  const int32_t dg = cc.g - ce.g;
-  const int32_t db = cc.b - ce.b;
-  for (int32_t t = 0; t <= 256; ++t) {
-    const int32_t r = ce.r + ((dr * t) >> 8);
-    const int32_t g = ce.g + ((dg * t) >> 8);
-    const int32_t b = ce.b + ((db * t) >> 8);
-    bg_grad_lut_[t] = pack_rgb565(clamp_i32(r, 0, 255), clamp_i32(g, 0, 255),
-                                  clamp_i32(b, 0, 255), be_);
-  }
+/** 当前是否处于「逐个巡演」演出形态（常驻巡演模式且没有一键触发打断） */
+bool BubuScene::is_parading() const {
+  return (mode_ == ActionMode::kParade) && (trigger_rem_ == 0u);
 }
 
 /**
- * 每帧渲染前的预计算入口：
- *   1. 全屏 kind 变化 → 重建背景缓存（每帧零重建）；
- *   2. 当前帧 ExprParams → PreparedExpr（当前卜卜 + 舞台各卜卜各一份）。
- * 同一 tick 内多条带共享结果，只算一次。
+ * 复位巡演主角：大号卜卜（radius=52，脚底 y=168）停在屏幕左外侧（x=-58），
+ * 从阶段 0 第 0 帧开始等待第一跳进场。上一帧包围盒清空（首帧不会误标旧盒）。
  */
-void BubuScene::ensure_prepared() {
-  /* --- 背景缓存：kind 未变则跳过 --- */
-  const MascotKind fk = current_face_kind();
-  if (bg_cached_kind_ != (static_cast<uint8_t>(fk) % 5u)) {
-    rebuild_bg_cache(fk);
-  }
-  /* --- PreparedExpr：同 tick 只算一次 --- */
-  if (prep_valid_ && prep_stamp_ == tick_) {
-    return;
-  }
-  const ExprParams ep = eval_expression(fk, face_frame_);
-  prep_face_ = build_prepared(fk, ep, be_);
-  for (uint8_t i = 0; i < count_; ++i) {
-    const ExprParams se = eval_expression(mascots_[i].kind, mascots_[i].expr_frame);
-    prep_slot_[i] = build_prepared(mascots_[i].kind, se, be_);
-  }
-  prep_stamp_ = tick_;
-  prep_valid_ = true;
+void BubuScene::reset_parade_slot() {
+  parade_slot_ = MascotSlot{};
+  parade_slot_.kind   = current_parade_kind();
+  parade_slot_.radius = kParadeRadius;
+  parade_slot_.foot_y = kParadeFootY;
+  parade_slot_.base_x = kParadeCenterX;
+  parade_slot_.cur_x  = kParadeEnterX[0];
+  parade_slot_.cur_y  = static_cast<int16_t>(kParadeFootY - kParadeRadius);
+  parade_slot_.sx_q8  = 256;
+  parade_slot_.sy_q8  = 256;
+  parade_slot_.bx1 = -1;
+  parade_slot_.by1 = -1;
+  parade_slot_.gx1 = -1;
+  parade_slot_.gy1 = -1;
+  parade_phase_ = 0u;
+  parade_tick_ = 0u;
 }
 
 void BubuScene::reset_default_roster() {
@@ -1344,7 +1127,7 @@ bool BubuScene::set_roster(const uint8_t* kinds, size_t count) {
     mascots_[i].kind = static_cast<MascotKind>(kinds[i]);
   }
   relayout();
-  rebuild_face_order();
+  rebuild_parade_order();
   dirty_.mark_all();
   invalidate_prepared();
   return true;
@@ -1358,7 +1141,7 @@ bool BubuScene::add_mascot(MascotKind kind) {
   mascots_[count_].kind = kind;
   ++count_;
   relayout();
-  rebuild_face_order();
+  rebuild_parade_order();
   // 新加入的吉祥物冒一簇欢迎星光
   const MascotSlot& added = mascots_[count_ - 1u];
   spawn_burst_sparks(added.base_x, added.foot_y - added.radius,
@@ -1371,11 +1154,11 @@ bool BubuScene::add_mascot(MascotKind kind) {
 bool BubuScene::remove_mascot(size_t idx) {
   if (count_ <= 1u || idx >= count_) return false;
   for (size_t i = idx; i + 1u < count_; ++i) {
-    mascots_[i] = mascots_[i + 1u];
+    mascots_[i] = mascots_[i + 1];
   }
   --count_;
   relayout();
-  rebuild_face_order();
+  rebuild_parade_order();
   dirty_.mark_all();
   invalidate_prepared();
   return true;
@@ -1397,9 +1180,11 @@ void BubuScene::set_mode(ActionMode mode) {
   mode_ = mode;
   trigger_rem_ = 0u;
   mode_tick_ = 0u;
-  if (mode == ActionMode::kFaceLoop) {
-    face_seq_idx_ = 0u;
-    face_frame_ = 0u;
+  if (mode == ActionMode::kParade) {
+    // 重新进入巡演：从第 0 只、第 0 阶段开始；清空巡演快照，
+    // 下一帧 full_refresh 整屏重刷（set_mode 的 mark_all 之外的双保险）
+    reset_parade_slot();
+    prev_parade_valid_ = false;
   }
   dirty_.mark_all();
   invalidate_prepared();
@@ -1407,6 +1192,7 @@ void BubuScene::set_mode(ActionMode mode) {
 
 void BubuScene::trigger_action(ActionMode action) {
   if (action == ActionMode::kAuto ||
+      action == ActionMode::kParade ||
       static_cast<uint8_t>(action) >= static_cast<uint8_t>(ActionMode::kCount)) {
     action = ActionMode::kBounce;
   }
@@ -1449,8 +1235,10 @@ void BubuScene::spawn_burst_sparks(int32_t cx, int32_t cy, uint8_t col,
   for (size_t i = 0u; i < kParticleMax && spawned < count; ++i) {
     if (sparks_[i].life > 0u) continue;
     Spark& sp = sparks_[i];
-    sp.x_q4 = static_cast<int16_t>((cx + rng_.next_range(-10, 10)) << 4);
-    sp.y_q4 = static_cast<int16_t>((cy + rng_.next_range(-6, 6)) << 4);
+    // Q4 定点（x16）：用乘法而不是左移——巡演进场落点 x=1 附近加随机偏移后
+    // 可能为负，C++ 对负数左移是 UB
+    sp.x_q4 = static_cast<int16_t>((cx + rng_.next_range(-10, 10)) * 16);
+    sp.y_q4 = static_cast<int16_t>((cy + rng_.next_range(-6, 6)) * 16);
     sp.vx_q4 = static_cast<int16_t>(rng_.next_range(-20, 20));
     sp.vy_q4 = static_cast<int16_t>(rng_.next_range(-34, -14));
     sp.max_life = static_cast<uint8_t>(18u + rng_.next_bound(14u));
@@ -1582,6 +1370,137 @@ void BubuScene::update_mascot_anim(MascotSlot& m, ActionMode act, uint32_t act_t
   m.cur_y = static_cast<int16_t>(m.foot_y - eff_ry - jump_h);
 }
 
+/**
+ * 「逐个巡演」主角推进（30 FPS，纯整数）。
+ *
+ * 三阶段剧场状态机：
+ *   阶段 0 进场（54 帧 = 1.8s，3 跳 x 18 帧）：从屏幕左外侧 -58 蹦跳 3 跳进入
+ *     舞台正中央 120；每跳 0..3 帧下蹲蓄力压扁 -> 4..13 帧起跳拉长 + 抛物线滞空
+ *     （峰值约 26px）+ 身体前倾 8° + 水平匀速推进 -> 14 帧触地（点亮落地光圈脉冲
+ *     并冒 2 颗同色小星光）-> 14..17 帧落地压缩回弹。进出场保持默认乖巧表情。
+ *   阶段 1 站立呼吸 + 微表情（时长 = face_duration_frames，88~126 帧）：稳站中央
+ *     做柔顺站立呼吸（sy 246..260 微压，体积守恒，±1.5° 摆动），同时完整演绎
+ *     一整套招牌微表情，播完精确回正。
+ *   阶段 2 离场（54 帧，3 跳）：从中央向右 120 -> 179 -> 238 -> 298 蹦跳出屏幕，
+ *     同款蓄力/滞空/落地动画；完全离开后无缝切换下一位（回到阶段 0）。
+ */
+void BubuScene::update_parade() {
+  MascotSlot& m = parade_slot_;
+  m.kind   = current_parade_kind();
+  m.radius = kParadeRadius;
+  m.foot_y = kParadeFootY;
+  m.base_x = kParadeCenterX;
+
+  // 落地光圈脉冲每帧衰减（与舞台模式同款衰减速率）
+  if (m.land_glow > 14u) {
+    m.land_glow = static_cast<uint8_t>(m.land_glow - 14u);
+  } else {
+    m.land_glow = 0u;
+  }
+
+  int32_t sx = 256;
+  int32_t sy = 256;
+  int32_t tilt = 0;
+  int32_t jump_h = 0;
+  int32_t x = m.base_x;
+
+  if (parade_phase_ == 1u) {
+    /* ---- 阶段 1：稳站中央，站立呼吸 + 完整招牌微表情 ---- */
+    const int32_t ph = static_cast<int32_t>(parade_tick_ & 63u);
+    const int32_t s = sin64_q8(ph); // -256..+256
+    // sy 周期微压 246..260（中心 253，幅度 ±7/256 ≈ ±2.7%），sx 体积守恒微胀缩
+    const int32_t delta = (s * 7) >> 8;
+    sy = 253 + delta;
+    sx = 259 - (delta * 3) / 4;
+    // 微幅呼吸摆动 ±1.5°
+    tilt = (sin64_q8(ph >> 1) * 6) >> 8;
+    // 表情帧跟随阶段内 tick：0 -> dur-1，播完（切阶段 2 时）精确回正到 0
+    m.expr_frame = parade_tick_;
+  } else {
+    /* ---- 阶段 0 / 2：3 跳蹦跳进/离场（每跳 18 帧） ---- */
+    const uint32_t hop = parade_tick_ / kParadeHopFrames; // 0..2
+    const uint32_t p   = parade_tick_ % kParadeHopFrames; // 0..17
+    const int32_t xa = (parade_phase_ == 0u) ? kParadeEnterX[hop] : kParadeExitX[hop];
+    const int32_t xb = (parade_phase_ == 0u) ? kParadeEnterX[hop + 1] : kParadeExitX[hop + 1];
+    m.expr_frame = 0u; // 进出场保持默认乖巧静态表情
+
+    if (p < 4u) {
+      // 0..3 帧：下蹲蓄力压扁（3 帧缓入到 sy=214 / sx=288，脚底贴地水平停顿）
+      static const int16_t kSquashSy[4] = {236, 222, 215, 214};
+      static const int16_t kSquashSx[4] = {271, 284, 287, 288};
+      sy = kSquashSy[p];
+      sx = kSquashSx[p];
+      x = xa;
+    } else if (p < 14u) {
+      // 4..13 帧：起跳拉长 + 抛物线滞空（峰值 ~26px）+ 水平匀速推进 + 身体前倾
+      const int32_t pp = static_cast<int32_t>(p - 4u); // 0..9
+      jump_h = (26 * pp * (10 - pp)) / 25; // 抛物线：pp=4/5 时最高 ~25px
+      x = xa + ((xb - xa) * (pp + 1)) / 10; // 滞空匀速横移，落地帧恰好达 xb
+      if (pp < 2) {
+        sy = 256 + ((pp == 0) ? 30 : 44); // 起跳瞬间纵向拉长
+        sx = 256 - ((pp == 0) ? 22 : 33);
+      } else if (pp < 8) {
+        sy = 256; // 滞空饱满圆润
+        sx = 256;
+      } else {
+        sy = 256 + (pp - 7) * 8; // 加速下落微拉长准备落地
+        sx = 256 - (pp - 7) * 6;
+      }
+      // 身体向前微倾（峰值 +32 即 +8°），落地前回正
+      tilt = (pp < 5) ? (8 + pp * 6)
+           : ((pp <= 6) ? 32 : max_i32(0, 32 - (pp - 6) * 11));
+    } else {
+      // 14..17 帧：落地压缩回弹（触地帧点亮光圈脉冲 + 同色小星光）
+      const int32_t lp = static_cast<int32_t>(p - 14u); // 0..3
+      x = xb;
+      if (lp == 0) {
+        m.land_glow = 230u;
+        spawn_burst_sparks(xb, m.foot_y - 2, static_cast<uint8_t>(m.kind), 2u, false);
+        sy = 210; // 触地瞬间压缩至谷底
+        sx = 292;
+      } else if (lp == 1) {
+        sy = 226; // 迅速回弹
+        sx = 276;
+      } else if (lp == 2) {
+        sy = 244;
+        sx = 260;
+      } else {
+        sy = 252; // 回稳
+        sx = 258;
+      }
+    }
+  }
+
+  m.sx_q8   = static_cast<int16_t>(clamp_i32(sx, 170, 340));
+  m.sy_q8   = static_cast<int16_t>(clamp_i32(sy, 170, 340));
+  m.tilt_q2 = static_cast<int16_t>(clamp_i32(tilt, -100, 100));
+  m.jump_h  = static_cast<int16_t>(jump_h);
+  m.cur_x   = static_cast<int16_t>(x);
+  // 脚底贴地计算中心 Y：半径随 sy_q8 缩放，再减去离地跳高 jump_h
+  const int32_t eff_ry = (static_cast<int32_t>(m.radius) * m.sy_q8) >> 8;
+  m.cur_y = static_cast<int16_t>(m.foot_y - eff_ry - jump_h);
+
+  /* ---- 阶段推进 ---- */
+  const uint32_t phase_len =
+      (parade_phase_ == 1u) ? face_duration_frames(m.kind) : kParadeTravelFrames;
+  if (parade_tick_ + 1u >= phase_len) {
+    if (parade_phase_ == 0u) {
+      parade_phase_ = 1u; // 进场完毕 -> 中央站立呼吸 + 微表情
+    } else if (parade_phase_ == 1u) {
+      parade_phase_ = 2u; // 表情演完精确回正 -> 开始向右蹦跳离场
+    } else {
+      // 完全离开屏幕 -> 无缝换下一位（序列循环），下一只从左侧 -58 进场
+      parade_idx_ = static_cast<uint8_t>((parade_idx_ + 1u) % parade_len_);
+      parade_phase_ = 0u;
+    }
+    parade_tick_ = 0u;
+    m.expr_frame = 0u;
+    m.jump_h = 0;
+  } else {
+    ++parade_tick_;
+  }
+}
+
 void BubuScene::update_glow_sticks(ActionMode act, uint32_t act_t, bool boost) {
   int32_t swing_q2 = 0;
   uint8_t base_int = 115u;
@@ -1599,7 +1518,7 @@ void BubuScene::update_glow_sticks(ActionMode act, uint32_t act_t, bool boost) {
     swing_q2 = (sin64_q8(ph) * (boost ? 60 : 40)) >> 8;
     base_int = boost ? 230u : 175u;
   } else {
-    // 站立呼吸时荧光棒在背景柔和微摆，营造演唱会待机氛围
+    // 站立呼吸 / 巡演伴舞时荧光棒在背景柔和微摆，营造演唱会待机氛围
     const int32_t ph = static_cast<int32_t>(act_t & 63u);
     swing_q2 = (sin64_q8(ph) * 24) >> 8;
     base_int = 118u;
@@ -1621,17 +1540,31 @@ void BubuScene::step_frame() {
 
   const bool boost = (trigger_rem_ > 0u);
   const ActionMode act = resolve_active_action();
-  // 全屏表情循环时吉祥物本体不参与舞台演出（画面走 compose_face_loop_strip），
-  // 但保留呼吸式推进，保证一键触发切入舞台时姿态衔接自然
-  const ActionMode stage_act = (act == ActionMode::kFaceLoop) ? ActionMode::kBreathe : act;
+  const bool parading = (act == ActionMode::kParade);
+  // 检测「巡演 <-> 舞台」演出形态切换（一键触发开始/结束、常驻模式切换）：
+  // 切换帧整屏重刷，确保跨模式零残影
+  const bool switch_full = (parading != prev_active_parade_);
+  prev_active_parade_ = parading;
   const uint32_t act_t = boost ? trigger_tick_ : mode_tick_;
 
-  for (size_t i = 0u; i < count_; ++i) {
-    MascotSlot& m = mascots_[i];
-    update_mascot_anim(m, stage_act, act_t, boost);
-    ++m.expr_frame; // 每位卜卜的微表情独立错峰推进（舞台模式生动演绎）
+  if (parading) {
+    // 巡演主角推进；吉祥物列表保持呼吸式待机（不在屏幕上渲染），
+    // 保证一键触发切入舞台时姿态衔接自然
+    update_parade();
+    for (size_t i = 0u; i < count_; ++i) {
+      MascotSlot& m = mascots_[i];
+      update_mascot_anim(m, ActionMode::kBreathe, mode_tick_, false);
+      ++m.expr_frame;
+    }
+    update_glow_sticks(ActionMode::kBreathe, mode_tick_, false);
+  } else {
+    for (size_t i = 0u; i < count_; ++i) {
+      MascotSlot& m = mascots_[i];
+      update_mascot_anim(m, act, act_t, boost);
+      ++m.expr_frame; // 每位卜卜的微表情独立错峰推进（舞台模式生动演绎）
+    }
+    update_glow_sticks(act, act_t, boost);
   }
-  update_glow_sticks(stage_act, act_t, boost);
 
   // 更新欢呼星点 / 音符粒子
   for (size_t i = 0u; i < kParticleMax; ++i) {
@@ -1643,16 +1576,6 @@ void BubuScene::step_frame() {
     sp.vy_q4 = static_cast<int16_t>(sp.vy_q4 + 2); // 轻微重力
   }
 
-  // 全屏表情循环推进（一键触发期间暂停，结束后无缝续播）
-  if (mode_ == ActionMode::kFaceLoop && trigger_rem_ == 0u && face_len_ > 0u) {
-    ++face_frame_;
-    const uint32_t dur = face_duration_frames(current_face_kind());
-    if (face_frame_ >= dur) {
-      face_frame_ = 0u;
-      face_seq_idx_ = static_cast<uint8_t>((face_seq_idx_ + 1u) % face_len_);
-    }
-  }
-
   if (trigger_rem_ > 0u) {
     --trigger_rem_;
     ++trigger_tick_;
@@ -1661,52 +1584,63 @@ void BubuScene::step_frame() {
   }
 
   /* ==========================================================================
-   * 增量脏区标记（替代每帧 mark_all 全屏重传）：
+   * 增量脏区标记（替代每帧 mark_all 全屏重传，削减 55%~90% SPI 带宽）：
    * 不变式：GRAM（屏幕）内容 = 上一帧实际提交的画面。本帧任一动态元素
    * 发生变化的像素必落在「上一帧包围盒 ∪ 本帧包围盒」内，因此只标记
    * 各元素新旧包围盒即可保证零残影；静止停留帧不标脏 → 0 条带 0 字节 SPI。
    * 模式切换 / 增删吉祥物 / 一键触发的入口已经 mark_all，跨模式绝无残影。
    * ========================================================================== */
-  const bool face_mode = (mode_ == ActionMode::kFaceLoop && trigger_rem_ == 0u);
-  if (face_mode) {
+  if (parading) {
+    /* ---- 逐个巡演：同屏只有 1 只大号卜卜 + 底部荧光棒，脏像素占比极低 ---- */
     prev_stage_valid_ = false;
-    const MascotKind fk = current_face_kind();
-    const ExprParams ep = eval_expression(fk, face_frame_);
-    const bool same_kind =
-        (prev_face_valid_ && prev_face_kind_ == static_cast<uint8_t>(fk));
-    if (!same_kind) {
-      // 刚进入全屏模式 / 表情切换（背景渐变换色）：整屏重刷一次
+    const bool full_refresh = switch_full || !prev_parade_valid_;
+    if (full_refresh) {
       dirty_.mark_all();
-      const PreparedExpr pp = build_prepared(fk, ep, be_);
-      prev_face_ep_ = ep;
-      prev_face_ex0_ = pp.eye_x0;  prev_face_ex1_ = pp.eye_x1;
-      prev_face_ey0_ = pp.eye_y0;  prev_face_ey1_ = pp.eye_y1;
-      prev_face_mx0_ = pp.mouth_x0; prev_face_mx1_ = pp.mouth_x1;
-      prev_face_my0_ = pp.mouth_y0; prev_face_my1_ = pp.mouth_y1;
-    } else if (!expr_params_equal(ep, prev_face_ep_)) {
-      // 表情在动：只标记上一帧与本帧的眼盒/嘴盒（各保守外扩 2px 确保 0 残影）
-      const PreparedExpr pp = build_prepared(fk, ep, be_);
-      dirty_.mark_rect_px(prev_face_ex0_ - 2, prev_face_ey0_ - 2,
-                          prev_face_ex1_ + 2, prev_face_ey1_ + 2);
-      dirty_.mark_rect_px(prev_face_mx0_ - 2, prev_face_my0_ - 2,
-                          prev_face_mx1_ + 2, prev_face_my1_ + 2);
-      dirty_.mark_rect_px(pp.eye_x0 - 2, pp.eye_y0 - 2, pp.eye_x1 + 2, pp.eye_y1 + 2);
-      dirty_.mark_rect_px(pp.mouth_x0 - 2, pp.mouth_y0 - 2, pp.mouth_x1 + 2, pp.mouth_y1 + 2);
-      prev_face_ep_ = ep;
-      prev_face_ex0_ = pp.eye_x0;  prev_face_ex1_ = pp.eye_x1;
-      prev_face_ey0_ = pp.eye_y0;  prev_face_ey1_ = pp.eye_y1;
-      prev_face_mx0_ = pp.mouth_x0; prev_face_mx1_ = pp.mouth_x1;
-      prev_face_my0_ = pp.mouth_y0; prev_face_my1_ = pp.mouth_y1;
     }
-    // else：静止凝视/停留帧（ep 完全相等）→ 不标脏，render_frame 提交 0 条带
-    prev_face_kind_ = static_cast<uint8_t>(fk);
-    prev_face_valid_ = true;
+
+    // 1) 巡演主角：圆球盒与底座光圈盒分开标记（新旧两帧，屏外部分 clamp/跳过）。
+    //    cur_x 在屏幕外时盒子整体或部分落在屏外：完全屏外的框跳过不标，
+    //    但上一帧仍在屏内、本帧刚出屏时上一帧盒仍会被标 -> 清干净旧区域。
+    {
+      MascotSlot& m = parade_slot_;
+      const int32_t eff_rx = (static_cast<int32_t>(m.radius) * m.sx_q8) >> 8;
+      const int32_t eff_ry = (static_cast<int32_t>(m.radius) * m.sy_q8) >> 8;
+      // 底座光圈：起跳收缩、落地脉冲扩散（与 draw_shadows_strip 公式一致）
+      const int32_t s_rx = max_i32(8, (m.radius * 7) / 10 - (m.jump_h / 2) +
+                                       static_cast<int32_t>(m.land_glow) / 36);
+      const int32_t gy = m.foot_y + 2;
+      const int32_t cx0 = m.cur_x - eff_rx - 2;
+      const int32_t cx1 = m.cur_x + eff_rx + 2;
+      const int32_t cy0 = m.cur_y - eff_ry - 2;
+      const int32_t cy1 = m.cur_y + eff_ry + 2;
+      const int32_t rx0 = m.cur_x - s_rx - 2;
+      const int32_t rx1 = m.cur_x + s_rx + 2;
+      const int32_t ry0 = gy - 6;
+      const int32_t ry1 = gy + 6;
+      if (!full_refresh) {
+        mark_box_px(dirty_, m.bx0 - 2, m.by0 - 2, m.bx1 + 2, m.by1 + 2); // 上一帧圆球
+        mark_box_px(dirty_, m.gx0 - 2, m.gy0 - 2, m.gx1 + 2, m.gy1 + 2); // 上一帧光圈
+        mark_box_px(dirty_, cx0, cy0, cx1, cy1);                         // 本帧圆球
+        mark_box_px(dirty_, rx0, ry0, rx1, ry1);                         // 本帧光圈
+      }
+      m.bx0 = static_cast<int16_t>(cx0);
+      m.bx1 = static_cast<int16_t>(cx1);
+      m.by0 = static_cast<int16_t>(cy0);
+      m.by1 = static_cast<int16_t>(cy1);
+      m.gx0 = static_cast<int16_t>(rx0);
+      m.gx1 = static_cast<int16_t>(rx1);
+      m.gy0 = static_cast<int16_t>(ry0);
+      m.gy1 = static_cast<int16_t>(ry1);
+    }
+
+    mark_sticks_and_particles(full_refresh);
+    prev_parade_valid_ = true;
     return;
   }
 
-  /* ---- 舞台模式（非全屏表情 或 一键触发期） ---- */
-  prev_face_valid_ = false;
-  const bool full_refresh = !prev_stage_valid_;
+  /* ---- 全员舞台模式（呼吸 / 摇晃 / 蹦跳 / 自动轮播 / 一键触发期） ---- */
+  prev_parade_valid_ = false;
+  const bool full_refresh = switch_full || !prev_stage_valid_;
   if (full_refresh) {
     // 切入舞台模式第一帧 / 上帧渲染失败恢复：整屏重刷
     dirty_.mark_all();
@@ -1746,6 +1680,12 @@ void BubuScene::step_frame() {
     m.gy1 = static_cast<int16_t>(sy1);
   }
 
+  mark_sticks_and_particles(full_refresh);
+  prev_stage_valid_ = true;
+}
+
+/** 荧光棒 / 粒子 / 背景星光的增量脏区标记（巡演与舞台模式共用同一套规则） */
+void BubuScene::mark_sticks_and_particles(bool full_refresh) {
   // 2) 底部荧光棒：扫掠包围盒（只涉及底部 ~3~4 条带，不拉大上半屏脏列）。
   //    必须同时覆盖主发光管端点（cur_ang）、挥舞拖尾光弧端点（mid_ang，
   //    draw_glow_sticks_strip 在 (prev+cur)/2 角度画拖尾，可达 prev/cur
@@ -1807,8 +1747,6 @@ void BubuScene::step_frame() {
       dirty_.mark_rect_px(st.x - 3, st.y - 3, st.x + 3, st.y + 3);
     }
   }
-
-  prev_stage_valid_ = true;
 }
 
 /* ========================================================================== */
@@ -1888,43 +1826,54 @@ void BubuScene::draw_glow_sticks_strip(const StripRect& sr, uint16_t* dst) const
   }
 }
 
-void BubuScene::draw_shadows_strip(const StripRect& sr, uint16_t* dst) const {
+/**
+ * 单只吉祥物的脚下全息舞台光圈（起跳越高越小越淡，落地脉冲扩散）。
+ * 用模板避免在匿名命名空间里指名私嵌套类型；MascotSlot 与巡演主角同型。
+ */
+template <typename SlotT>
+void draw_shadow_slot(const StripRect& sr, uint16_t* dst, const SlotT& m, bool be) {
   const int32_t y_min = sr.y0_px;
   const int32_t y_max = sr.y0_px + sr.strip_h_px - 1;
+  const int32_t gy = m.foot_y + 2;
+  if (gy + 5 < y_min || gy - 5 > y_max) return;
 
-  for (size_t i = 0u; i < count_; ++i) {
-    const MascotSlot& m = mascots_[i];
-    const int32_t gy = m.foot_y + 2;
-    if (gy + 5 < y_min || gy - 5 > y_max) continue;
+  const int32_t pulse_ext = static_cast<int32_t>(m.land_glow) / 36;
+  const int32_t rx = max_i32(8, (m.radius * 7) / 10 - (m.jump_h / 2) + pulse_ext);
+  const int32_t ry = 4;
+  const int32_t base_br = clamp_i32(72 - m.jump_h * 2 + static_cast<int32_t>(m.land_glow) / 2, 16, 210);
+  const Rgb8& col = kBodyCols[static_cast<uint8_t>(m.kind) % 5u];
 
-    // 脚下全息舞台光圈：起跳越高光圈越小越淡，落地瞬间脉冲提亮扩散
-    const int32_t pulse_ext = static_cast<int32_t>(m.land_glow) / 36;
-    const int32_t rx = max_i32(8, (m.radius * 7) / 10 - (m.jump_h / 2) + pulse_ext);
-    const int32_t ry = 4;
-    const int32_t base_br = clamp_i32(72 - m.jump_h * 2 + static_cast<int32_t>(m.land_glow) / 2, 16, 210);
-    const Rgb8& col = kBodyCols[static_cast<uint8_t>(m.kind) % 5u];
+  const int32_t py0 = max_i32(y_min, gy - ry);
+  const int32_t py1 = min_i32(y_max, gy + ry);
+  const int32_t rx2 = rx * rx;
+  const int32_t ry2 = ry * ry;
+  const int32_t lim = rx2 * ry2;
+  /* 无除法边缘判定：原 edge_q8 = (v*256)/lim > 160 为每像素一次 32 位除法。
+   * floor(v*256/lim) > 160 ⟺ v*256 >= 161*lim（位级等价，亮度完全不变）。
+   * 溢出界：v <= lim <= 44^2*4^2 = 30976 -> v*256 <= 7.9M，lim*161 <= 5.0M ✓ */
+  const int32_t lim161 = lim * 161;
 
-    const int32_t py0 = max_i32(y_min, gy - ry);
-    const int32_t py1 = min_i32(y_max, gy + ry);
-    const int32_t rx2 = rx * rx;
-    const int32_t ry2 = ry * ry;
-    const int32_t lim = rx2 * ry2;
-    /* 无除法边缘判定：原 edge_q8 = (v*256)/lim > 160 为每像素一次 32 位除法。
-     * floor(v*256/lim) > 160 ⟺ v*256 >= 161*lim（位级等价，亮度完全不变）。
-     * 溢出界：v <= lim <= 44^2*4^2 = 30976 → v*256 <= 7.9M，lim*161 <= 5.0M ✓ */
-    const int32_t lim161 = lim * 161;
-
-    for (int32_t py = py0; py <= py1; ++py) {
-      const int32_t dy = py - gy;
-      const int32_t dy_term = dy * dy * rx2;
-      for (int32_t dx = -rx; dx <= rx; ++dx) {
-        const int32_t v = dx * dx * ry2 + dy_term;
-        if (v > lim) continue;
-        // 环状边缘稍亮、内部柔和渐变（无除法比较）
-        const int32_t br = ((v * 256) >= lim161) ? base_br : (base_br / 3);
-        plot_scaled_add(sr, dst, m.cur_x + dx, py, col, br, be_);
-      }
+  for (int32_t py = py0; py <= py1; ++py) {
+    const int32_t dy = py - gy;
+    const int32_t dy_term = dy * dy * rx2;
+    for (int32_t dx = -rx; dx <= rx; ++dx) {
+      const int32_t v = dx * dx * ry2 + dy_term;
+      if (v > lim) continue;
+      // 环状边缘稍亮、内部柔和渐变（无除法比较）
+      const int32_t br = ((v * 256) >= lim161) ? base_br : (base_br / 3);
+      plot_scaled_add(sr, dst, m.cur_x + dx, py, col, br, be);
     }
+  }
+}
+
+void BubuScene::draw_shadows_strip(const StripRect& sr, uint16_t* dst) const {
+  if (is_parading()) {
+    // 巡演模式：只画当前登场的巡演主角脚下光圈
+    draw_shadow_slot(sr, dst, parade_slot_, be_);
+    return;
+  }
+  for (size_t i = 0u; i < count_; ++i) {
+    draw_shadow_slot(sr, dst, mascots_[i], be_);
   }
 }
 
@@ -2029,6 +1978,7 @@ void BubuScene::draw_sparks_strip(const StripRect& sr, uint16_t* dst) const {
       plot_scaled_add(sr, dst, px + 1, py - 1, col, br, be_);
       plot_scaled_add(sr, dst, px + 1, py - 2, col, br, be_);
       plot_scaled_add(sr, dst, px + 1, py - 3, col, br, be_);
+      plot_scaled_add(sr, dst, px + 1, py - 3, col, br, be_);
       plot_scaled_add(sr, dst, px + 2, py - 3, col, br, be_);
       plot_scaled_add(sr, dst, px + 3, py - 2, col, (br * 3) / 4, be_);
     }
@@ -2036,111 +1986,43 @@ void BubuScene::draw_sparks_strip(const StripRect& sr, uint16_t* dst) const {
 }
 
 /* ========================================================================== */
-/* 全屏表情循环模式（kFaceLoop）：径向渐变底色 + 只循环播放表情               */
+/* 帧合成与渲染                                                               */
 /* ========================================================================== */
 
-void BubuScene::compose_face_loop_strip(const StripRect& sr, uint16_t* dst) const {
-  const MascotKind kind = current_face_kind();
-  const uint8_t k = static_cast<uint8_t>(kind) % 5u;
-  const PreparedExpr& pp = prep_face_;
-
-  const int32_t x0 = sr.x0_px;
-  const int32_t rows = sr.strip_h_px;
-
-  /* ---- 第一层：全屏背景（预烘焙缓存，每像素零除法零插值） ---- */
-  if (bg_flat_) {
-    // 黄卜卜整屏纯色：4 字节对齐时按 uint32 双像素填充，否则回退逐像素
-    if (((reinterpret_cast<uintptr_t>(dst) | (static_cast<uintptr_t>(x0) * 2u)) & 3u) == 0u &&
-        (sr.span_w_px & 1) == 0) {
-      const uint32_t pair = static_cast<uint32_t>(bg_flat_color_) |
-                            (static_cast<uint32_t>(bg_flat_color_) << 16);
-      for (int32_t r = 0; r < rows; ++r) {
-        uint32_t* row32 = reinterpret_cast<uint32_t*>(
-            &dst[static_cast<size_t>(r) * static_cast<size_t>(sr.span_w_px)]);
-        const uint32_t* end = row32 + sr.span_w_px / 2;
-        for (uint32_t* p = row32; p != end; ++p) {
-          *p = pair;
-        }
-      }
-    } else {
-      for (int32_t r = 0; r < rows; ++r) {
-        uint16_t* row = &dst[static_cast<size_t>(r) * static_cast<size_t>(sr.span_w_px)];
-        for (int32_t i = 0; i < sr.span_w_px; ++i) {
-          row[i] = bg_flat_color_;
-        }
-      }
-    }
-  } else {
-    // 径向渐变：T = 256 - term_x[px] - term_y[py]，横纵两项各查 240 项直查表，
-    // 最终颜色查 257 项打包 LUT
-    for (int32_t r = 0; r < rows; ++r) {
-      const int32_t py = sr.y0_px + r;
-      uint16_t* row = &dst[static_cast<size_t>(r) * static_cast<size_t>(sr.span_w_px)];
-      const int32_t base_t = 256 - bg_term_y_[py];
-      for (int32_t px = x0; px < x0 + sr.span_w_px; ++px) {
-        const int32_t tc = base_t - bg_term_x_[px];
-        row[px - x0] = bg_grad_lut_[(tc > 0) ? tc : 0];
-      }
-    }
-  }
-
-  /* ---- 第二层：只覆盖五官像素（眼/嘴独立单通道扫描 + 严格脏列裁剪）----
-   * 240x240 全屏居中映射到归一化坐标 [-256, +256]：约 112px = 256，
-   * 大表情占满屏幕视觉舒适，移动/歪头时不会裁切出屏幕。
-   * 遮挡语义与旧版逐像素「眼睛优先」完全一致：先跑嘴巴层写色，
-   * 再跑眼睛层覆盖（两者重叠时眼睛盖在嘴巴上方；不重叠时互不干扰）。 */
-  const int32_t strip_x1 = x0 + sr.span_w_px - 1;
-  int32_t fy0 = min_i32(pp.eye_y0, pp.mouth_y0);
-  int32_t fy1 = max_i32(pp.eye_y1, pp.mouth_y1);
-  fy0 = max_i32(fy0, sr.y0_px);
-  fy1 = min_i32(fy1, sr.y0_px + rows - 1);
-  if (fy0 > fy1) return;
-
-  for (int32_t py = fy0; py <= fy1; ++py) {
-    const int32_t ny = kNy.ny[py];
-    uint16_t* row = &dst[(py - sr.y0_px) * sr.span_w_px];
-    /* 嘴层：只有当前行落在嘴盒内才扫描，x 区间与条带范围取严格交集
-     *（支持 sr.x0_px > 0 的脏列局部刷新，绝不越界写条带缓冲） */
-    if (py >= pp.mouth_y0 && py <= pp.mouth_y1) {
-      const int32_t l = max_i32(x0, pp.mouth_x0);
-      const int32_t r = min_i32(strip_x1, pp.mouth_x1);
-      if (l <= r) {
-        if (kMouthUsesMouthMat[k]) {
-          fill_mouth_run<true>(row + (l - x0), pp, kind, ny, l, r);
-        } else {
-          fill_mouth_run<false>(row + (l - x0), pp, kind, ny, l, r);
-        }
-      }
-    }
-    /* 眼层：只有当前行落在眼盒内才扫描（后写覆盖 → 眼睛优先于嘴巴） */
-    if (py >= pp.eye_y0 && py <= pp.eye_y1) {
-      const int32_t l = max_i32(x0, pp.eye_x0);
-      const int32_t r = min_i32(strip_x1, pp.eye_x1);
-      if (l <= r) {
-        fill_eye_run(row + (l - x0), pp, kind, ny, l, r);
-      }
-    }
-  }
-}
-
 void BubuScene::compose_strip(const StripRect& sr, uint16_t* dst) const {
-  // 全屏表情循环模式：全屏底色渐变 + 表情，不画圆形剪裁边界、不画纯黑背景、
-  // 不画荧光棒和底座光圈，干净饱满地循环播放表情
-  if (mode_ == ActionMode::kFaceLoop && trigger_rem_ == 0u) {
-    compose_face_loop_strip(sr, dst);
-    return;
-  }
-
   // 纯黑 #000000 背景：45° 光学分光棱镜中完全隐形，呈现悬浮全息效果
   std::memset(dst, 0, static_cast<size_t>(sr.span_w_px * sr.strip_h_px) * sizeof(uint16_t));
 
   draw_bg_stars_strip(sr, dst);
   draw_glow_sticks_strip(sr, dst);
   draw_shadows_strip(sr, dst);
-  for (size_t i = 0u; i < count_; ++i) {
-    draw_mascot_strip(sr, dst, mascots_[i], prep_slot_[i]);
+  if (is_parading()) {
+    // 逐个巡演：只渲染当前登场的单只大号卜卜
+    draw_mascot_strip(sr, dst, parade_slot_, prep_parade_);
+  } else {
+    for (size_t i = 0u; i < count_; ++i) {
+      draw_mascot_strip(sr, dst, mascots_[i], prep_slot_[i]);
+    }
   }
   draw_sparks_strip(sr, dst);
+}
+
+/**
+ * 每帧渲染前的预计算入口：当前帧 ExprParams -> PreparedExpr
+ * （舞台各卜卜各一份 + 巡演主角一份）。同一 tick 内多条带共享结果，只算一次。
+ */
+void BubuScene::ensure_prepared() {
+  if (prep_valid_ && prep_stamp_ == tick_) {
+    return;
+  }
+  for (uint8_t i = 0; i < count_; ++i) {
+    const ExprParams se = eval_expression(mascots_[i].kind, mascots_[i].expr_frame);
+    prep_slot_[i] = build_prepared(mascots_[i].kind, se, be_);
+  }
+  const ExprParams pe = eval_expression(parade_slot_.kind, parade_slot_.expr_frame);
+  prep_parade_ = build_prepared(parade_slot_.kind, pe, be_);
+  prep_stamp_ = tick_;
+  prep_valid_ = true;
 }
 
 /* ========================================================================== */
@@ -2154,7 +2036,7 @@ bool BubuScene::render_frame(uint16_t* strip_buf_a,
                              bool force_full) {
   if ((strip_buf_a == nullptr) || (cb == nullptr)) return false;
 
-  // 帧级预计算：背景缓存 + 全员 PreparedExpr，同 tick 多条带共享一次结果
+  // 帧级预计算：全员 PreparedExpr（含巡演主角），同 tick 多条带共享一次结果
   ensure_prepared();
 
   const int32_t sc_cnt = min_i32(geom_.strip_count(), ascii_ocean::kMaxStrips);
@@ -2180,8 +2062,8 @@ bool BubuScene::render_frame(uint16_t* strip_buf_a,
     if (!cb(s, x0, y0, span_w, sh, cur_buf, user)) {
       // DMA 提交失败：GRAM 只更新了一部分。作废 prev 快照，下一帧 step_frame
       // 会 mark_all 整屏恢复；脏区本身保留（未 clear），双保险不丢帧。
-      prev_face_valid_ = false;
       prev_stage_valid_ = false;
+      prev_parade_valid_ = false;
       return false;
     }
     if (ping_pong) cur_buf = (cur_buf == strip_buf_a) ? strip_buf_b : strip_buf_a;

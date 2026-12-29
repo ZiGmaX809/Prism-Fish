@@ -9,7 +9,11 @@
  *       1) 站立呼吸：脚底贴地，纵向微压 1~2px + 横向微胀循环
  *       2) 左右摇晃：左倾 -> 回正 -> 右倾 -> 回正，同步驱动背景荧光棒阵同频摆动与光晕
  *       3) 蹦蹦跳跳：下蹲蓄力压扁 -> 起跳拉长 -> 抛物线滞空 -> 落地压缩弹性回弹（等价 bounce 缓动）
- *   - 支持常驻模式设置（自动轮播 / 呼吸 / 摇晃 / 蹦跳）与一键互动触发（荧光棒打 call / 一起蹦跳）
+ *   - 「逐个巡演」出厂默认模式：一只接一只大号卜卜从左侧蹦跳进场 -> 舞台中央站立
+ *     呼吸并演绎完整招牌微表情 -> 蹦跳向右离场 -> 无缝换下一只（纯黑背景 + 底部
+ *     荧光棒伴舞 + 落地同色星光）
+ *   - 支持常驻模式设置（逐个巡演 / 自动轮播 / 呼吸 / 摇晃 / 蹦跳）与一键互动触发
+ *     （荧光棒打 call / 一起蹦跳，临时全员舞台表演后自动回到巡演）
  */
 
 #ifndef BUBU_SCENE_BUBU_SCENE_HPP
@@ -56,12 +60,12 @@ struct ExprParams {
 
 /** 动作模式 */
 enum class ActionMode : uint8_t {
-  kAuto     = 0, ///< 自动轮播（呼吸 -> 摇晃 -> 蹦跳）
-  kBreathe  = 1, ///< 站立呼吸
-  kSway     = 2, ///< 左右摇晃 + 荧光棒应援
-  kBounce   = 3, ///< 蹦蹦跳跳（弹性缓动）
-  kFaceLoop = 4, ///< 全屏表情循环：全屏卜卜底色渐变，只循环播放表情
-  kCount    = 5,
+  kAuto    = 0, ///< 自动轮播（呼吸 -> 摇晃 -> 蹦跳）
+  kBreathe = 1, ///< 站立呼吸
+  kSway    = 2, ///< 左右摇晃 + 荧光棒应援
+  kBounce  = 3, ///< 蹦蹦跳跳（弹性缓动）
+  kParade  = 4, ///< 逐个巡演：一只接一只大号卜卜蹦跳进场 -> 中央呼吸+微表情 -> 蹦跳离场
+  kCount   = 5,
 };
 
 /**
@@ -78,12 +82,11 @@ uint32_t face_duration_frames(MascotKind kind);
 /**
  * 帧级预计算的五官渲染上下文（每帧每卜卜只算一次）。
  *
- * 目标：全屏/舞台渲染内循环彻底消除除法、三角查表与 RGB 打包——
+ * 目标：舞台渲染内循环彻底消除除法、三角查表与 RGB 打包——
  *   - 五官颜色提前打包成 RGB565（正常 + 边缘收边两套），命中后直接写 uint16_t；
  *   - 头部倾斜 + 各卜卜固有歪头角合并成单次旋转矩阵（Q10），内循环 0 次 sin/cos；
  *   - 眼睛竖向压扁的倒数（Q18）提前算好，内循环 0 次除法；
- *   - 增量步进系数（nx 每像素 +2/+3）提前算好，内循环旋转只剩整数加法；
- *   - 五官两层包围盒（眼/框区 + 嘴区，屏幕像素）提前算好，跳过纯背景像素。
+ *   - 五官在归一化模型坐标的粗包围盒提前算好，跳过纯球体底色像素。
  */
 struct PreparedExpr {
   /* 打包好的五官 RGB565 颜色（c0..c3 各卜卜语义不同，见 bubu_scene.cpp 映射表） */
@@ -91,7 +94,7 @@ struct PreparedExpr {
   uint16_t c1 = 0;      uint16_t c1_rim = 0;
   uint16_t c2 = 0;      uint16_t c2_rim = 0;
   uint16_t c3 = 0;      uint16_t c3_rim = 0;
-  uint16_t body = 0;    uint16_t body_rim = 0; ///< 球体底色（舞台圆球模式用）
+  uint16_t body = 0;    uint16_t body_rim = 0; ///< 球体底色
 
   /* face 合成旋转矩阵（Q10，无旋转 = 单位阵）与常量偏移（并入 head 平移） */
   int32_t m00 = 1024; int32_t m01 = 0;
@@ -101,11 +104,6 @@ struct PreparedExpr {
   int32_t mc00 = 1024; int32_t mc01 = 0;
   int32_t mc10 = 0;    int32_t mc11 = 1024;
   int32_t mo_x = 0;    int32_t mo_y = 0;
-  /* 扫描行内 x 增量步进系数：nx 每像素 +2 / +3 时各累加器的增量 */
-  int32_t d00[2]  = {2048, 3072};
-  int32_t d10[2]  = {0, 0};
-  int32_t dc00[2] = {2048, 3072};
-  int32_t dc10[2] = {0, 0};
 
   /* 眼睛竖向压扁：eye_scale_y==256 时 eye_inv_q18 置 0（直通，内循环纯分支） */
   int16_t eye_scale_y = 256;
@@ -114,12 +112,8 @@ struct PreparedExpr {
   int16_t pupil_dx = 0; int16_t pupil_dy = 0;
   int16_t pupil_scale = 256;
 
-  /* 五官两层保守包围盒（屏幕像素，inclusive，已 clip 到 0..239；x1/y1 = -1 表示空） */
-  int16_t eye_x0 = 0;   int16_t eye_x1 = -1; int16_t eye_y0 = 0;   int16_t eye_y1 = -1;
-  int16_t mouth_x0 = 0; int16_t mouth_x1 = -1; int16_t mouth_y0 = 0; int16_t mouth_y1 = -1;
-
-  /* 舞台圆球模式专用：五官在归一化模型坐标 (ux, uy) 的粗包围盒（inclusive，
-   * 已含安全余量）。圆球内约 65% 像素落在盒外，可跳过整套五官矩阵求值，
+  /* 五官在归一化模型坐标 (ux, uy) 的粗包围盒（inclusive，已含安全余量）。
+   * 圆球内约 65% 像素落在盒外，可跳过整套五官矩阵求值，
    * 直接填球体底色（见 draw_mascot_strip 快速拒判）。 */
   int16_t mux0 = -256; int16_t mux1 = 256;
   int16_t muy0 = -256; int16_t muy1 = 256;
@@ -133,7 +127,7 @@ struct BubuStats {
   uint32_t tick          = 0u;
   uint8_t  mascot_count  = 0u;
   uint8_t  mode          = 0u;
-  uint8_t  active_action = 1u; ///< 当前实际执行的动作（1=呼吸 2=摇晃 3=蹦跳 4=全屏表情循环）
+  uint8_t  active_action = 1u; ///< 当前实际执行的动作（1=呼吸 2=摇晃 3=蹦跳 4=逐个巡演）
   uint8_t  boost_active  = 0u; ///< 是否正处于一键触发的高能互动期
 };
 
@@ -173,7 +167,7 @@ class BubuScene {
 
   /* ---- 动作模式与一键触发 ---- */
 
-  /** @brief 设置常驻动作模式（自动 / 呼吸 / 摇晃 / 蹦跳），并立即清掉临时触发态。 */
+  /** @brief 设置常驻动作模式（巡演 / 自动 / 呼吸 / 摇晃 / 蹦跳），并立即清掉临时触发态。 */
   void set_mode(ActionMode mode);
 
   ActionMode mode() const { return mode_; }
@@ -211,7 +205,8 @@ class BubuScene {
      * 增量脏区标记用：本帧 mark(上一帧盒 ∪ 本帧盒) 即可保证零残影。
      * 圆球与光圈分开记录：蹦跳时圆球大位移而光圈贴地不动，分开标可
      * 显著缩小两盒并集的空隙浪费。bx 系列字段 = 圆球盒，
-     * gx/gy 系列字段 = 底座光圈盒。 */
+     * gx/gy 系列字段 = 底座光圈盒。坐标允许为负 / 超 239（屏外），
+     * 标记时统一 clamp 并跳过完全屏外的盒子。 */
     int16_t    bx0 = 0; int16_t bx1 = -1;
     int16_t    by0 = 0; int16_t by1 = -1;
     int16_t    gx0 = 0; int16_t gx1 = -1;
@@ -251,20 +246,22 @@ class BubuScene {
   };
 
   void relayout();
-  void rebuild_face_order();
-  MascotKind current_face_kind() const;
+  void rebuild_parade_order();
+  MascotKind current_parade_kind() const;
+  bool is_parading() const;
   ActionMode resolve_active_action() const;
+  void reset_parade_slot();
+  void update_parade();
+  void mark_sticks_and_particles(bool full_refresh);
   void spawn_burst_sparks(int32_t cx, int32_t cy, uint8_t col, uint8_t count, bool musical);
   void update_mascot_anim(MascotSlot& m, ActionMode act, uint32_t act_t, bool boost);
   void update_glow_sticks(ActionMode act, uint32_t act_t, bool boost);
 
-  /* ---- 渲染预热缓存（全屏表情循环零除法热路径，见 bubu_scene.cpp） ---- */
+  /* ---- 渲染预热缓存（帧级 PreparedExpr，见 bubu_scene.cpp） ---- */
   void invalidate_prepared() { prep_valid_ = false; }
   void ensure_prepared();
-  void rebuild_bg_cache(MascotKind kind);
 
   void compose_strip(const ascii_ocean::StripRect& sr, uint16_t* dst) const;
-  void compose_face_loop_strip(const ascii_ocean::StripRect& sr, uint16_t* dst) const;
   void draw_bg_stars_strip(const ascii_ocean::StripRect& sr, uint16_t* dst) const;
   void draw_glow_sticks_strip(const ascii_ocean::StripRect& sr, uint16_t* dst) const;
   void draw_shadows_strip(const ascii_ocean::StripRect& sr, uint16_t* dst) const;
@@ -283,42 +280,38 @@ class BubuScene {
   Spark     sparks_[kParticleMax]{};
   GlowStick sticks_[kStickMax]{};
 
-  ActionMode mode_         = ActionMode::kAuto;
+  ActionMode mode_         = ActionMode::kParade;
   ActionMode trigger_act_  = ActionMode::kBreathe;
   uint16_t   trigger_rem_  = 0u; ///< 一键触发剩余帧数（>0 时优先执行 trigger_act_）
   uint32_t   trigger_tick_ = 0u; ///< 本次一键触发已过帧数
   uint32_t   mode_tick_    = 0u; ///< 当前常驻模式已过帧数
   uint32_t   tick_         = 0u;
-  /* ---- 全屏表情循环状态（kFaceLoop 模式专用） ---- */
-  uint8_t    face_order_[kMaxMascots]{}; ///< 循环播放的卜卜种类序列（MascotKind 编号）
-  uint8_t    face_len_     = 0u;         ///< 序列长度（>=1，与列表数或全家福 5 对应）
-  uint8_t    face_seq_idx_ = 0u;         ///< 当前播放到序列第几只
-  uint32_t   face_frame_   = 0u;         ///< 当前表情 clip 内已播放帧数
 
-  /* ---- 渲染预热缓存：背景查表 + 帧级 PreparedExpr（仅在切换/新帧时重建一次） ---- */
-  uint16_t      bg_grad_lut_[257]{};   ///< 径向渐变色查找表（tc=0..256 已打包 RGB565）
-  uint16_t      bg_term_x_[240]{};     ///< term[|px - cx|]（按屏幕列直查）
-  uint16_t      bg_term_y_[240]{};     ///< term[|py - cy|]（按屏幕行直查）
-  uint16_t      bg_flat_color_ = 0;    ///< 纯色底（黄卜卜）打包色
-  bool          bg_flat_       = false; ///< true = 纯色填充（跳过渐变查表）
-  uint8_t       bg_cached_kind_ = 0xFFu; ///< 已缓存背景的卜卜编号（0xFF = 未缓存）
-  PreparedExpr  prep_face_{};          ///< 当前全屏表情的预计算上下文
+  /* ---- 逐个巡演状态机（kParade 模式专用） ----
+   * 三阶段循环：0=从左侧蹦跳进场 1=中央站立呼吸+完整微表情 2=蹦跳向右离场。
+   * 同屏只有 1 只大号卜卜（radius=52，脚底 y=168，居中 x=120），脏像素占比极低。 */
+  MascotSlot parade_slot_{};                 ///< 当前登场的单只大号卜卜
+  uint8_t    parade_phase_ = 0u;             ///< 0=进场 1=站立呼吸+微表情 2=离场
+  uint32_t   parade_tick_  = 0u;             ///< 当前阶段已过帧数
+  uint8_t    parade_order_[kMaxMascots]{};   ///< 巡演登场的卜卜种类序列（MascotKind 编号）
+  uint8_t    parade_len_   = 0u;             ///< 序列长度（>=1，全家福 5 或用户自定义列表数）
+  uint8_t    parade_idx_   = 0u;             ///< 当前轮到序列第几只
+
+  /* ---- 渲染预热缓存：帧级 PreparedExpr（仅在切换/新帧时重建一次） ---- */
   PreparedExpr  prep_slot_[kMaxMascots]{}; ///< 各槽位吉祥物的预计算上下文（舞台模式）
+  PreparedExpr  prep_parade_{};            ///< 巡演主角的预计算上下文（kParade 模式）
   bool          prep_valid_     = false;  ///< 预计算是否与当前动画状态一致
   uint32_t      prep_stamp_     = 0xFFFFFFFFu; ///< 上次预计算时的 tick_（防同帧重复构建）
 
   /* ---- 增量脏区快照（替代每帧 mark_all 全屏重传，削减 55%~90% SPI 带宽） ----
    * 不变式：GRAM（屏幕）内容 = 上一帧实际提交的画面。本帧任一动态元素
    * 发生变化的像素，必落在「上一帧包围盒 ∪ 本帧包围盒」内，因此只需
-   * 标记新旧包围盒即可保证零残影；静止帧不标脏 → 0 条带 0 字节 SPI。 */
-  bool       prev_face_valid_  = false; ///< 上一帧渲染的是全屏表情模式（快照有效）
-  uint8_t    prev_face_kind_   = 0xFFu; ///< 上一帧全屏表情的卜卜编号
-  ExprParams prev_face_ep_{};           ///< 上一帧全屏表情参数（全等 = 静止帧不标脏）
-  int16_t    prev_face_ex0_ = 0; int16_t prev_face_ex1_ = -1; ///< 上一帧眼盒（屏幕像素）
-  int16_t    prev_face_ey0_ = 0; int16_t prev_face_ey1_ = -1;
-  int16_t    prev_face_mx0_ = 0; int16_t prev_face_mx1_ = -1; ///< 上一帧嘴盒（屏幕像素）
-  int16_t    prev_face_my0_ = 0; int16_t prev_face_my1_ = -1;
-  bool       prev_stage_valid_ = false; ///< 上一帧渲染的是舞台模式（快照有效）
+   * 标记新旧包围盒即可保证零残影；静止帧不标脏 → 0 条带 0 字节 SPI。
+   * 巡演 <-> 舞台互切、列表增删、一键触发的入口负责 mark_all 跨模式清场。 */
+  bool       prev_stage_valid_ = false; ///< 上一帧渲染的是全员舞台模式（快照有效）
+  bool       prev_parade_valid_ = false; ///< 上一帧渲染的是逐个巡演模式（快照有效）
+  bool       prev_active_parade_ = false; ///< 上一帧实际执行的演出形态（巡演=true），
+                                          ///< 用于检测触发开始/结束的跨模式切换
   Spark      prev_sparks_[kParticleMax]{}; ///< 上一帧粒子快照（死亡/复活的跨帧残影防护）
 
   bool       be_           = true;

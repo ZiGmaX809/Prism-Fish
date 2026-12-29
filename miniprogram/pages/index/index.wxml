@@ -5,7 +5,7 @@
       <view class="dot {{connected ? 'dot-on' : (scanning ? 'dot-scan' : 'dot-off')}}"></view>
       <view class="status-texts">
         <text class="device-title">{{connected ? deviceName : '未连接设备'}}</text>
-        <text class="device-sub">{{connected ? 'BLE 直连中 · 实时同步' : (scanning ? '正在扫描附近 Prism-Fish...' : '打开电源后点击搜索')}}</text>
+        <text class="device-sub">{{connected ? 'BLE 直连中 · 实时同步' : (scanning ? '正在扫描附近 Prism-Cube...' : '打开电源后点击搜索')}}</text>
       </view>
     </view>
     <view class="status-badge {{connected ? 'badge-on' : ''}}">
@@ -22,11 +22,16 @@
   <view wx:if="{{!connected}}" class="section">
     <view class="card scan-card">
       <text class="section-title">蓝牙设备</text>
-      <text class="scan-desc">通过低功耗蓝牙直连 ESP32 棱镜（无需 WiFi 或服务器），支持切换鱼缸/圣诞树/卜卜乐园与实时互动。</text>
+      <text class="scan-desc">通过低功耗蓝牙直连 ESP32 棱镜（无需 WiFi 或服务器），支持切换鱼缸/圣诞树/卜卜乐园与实时互动，兼容旧 Prism-Fish 设备。</text>
       <button class="primary-btn" bindtap="onToggleScan" disabled="{{connecting}}">
         <view wx:if="{{scanning}}" class="spinner"></view>
         <text>{{connecting ? '正在连接...' : (scanning ? '停止搜索' : '搜索设备')}}</text>
       </button>
+      <!-- 上次连接过的设备：一键快捷重连（失败时可改点搜索） -->
+      <view wx:if="{{lastDevice}}" class="reconnect-row" bindtap="onReconnectLast">
+        <text class="reconnect-name">上次连接：{{lastDevice.name}}</text>
+        <text class="reconnect-link">一键重连 →</text>
+      </view>
     </view>
 
     <view wx:if="{{devices.length > 0}}" class="device-list">
@@ -39,7 +44,7 @@
         bindtap="onConnectDevice"
       >
         <view class="device-info">
-          <text class="device-name">{{item.displayName}}</text>
+          <text class="device-name">{{item.displayName}}{{item.last ? ' · 上次连接' : ''}}</text>
           <text class="device-meta">{{item.rssi}} dBm</text>
         </view>
         <view class="device-right">
@@ -134,11 +139,11 @@
           <view
             wx:for="{{bubuModes}}"
             wx:key="mode"
-            class="bubu-mode-chip {{bubuMode === item.mode ? 'bubu-mode-chip-on' : ''}}"
+            class="bubu-mode-chip {{item.featured ? 'bubu-mode-chip-featured' : ''}} {{bubuMode === item.mode ? 'bubu-mode-chip-on' : ''}}"
             data-mode="{{item.mode}}"
             bindtap="onBubuSelectMode"
           >
-            <text class="bubu-mode-name">{{item.label}}</text>
+            <text class="bubu-mode-name">{{item.featured ? '★ ' : ''}}{{item.label}}</text>
             <text class="bubu-mode-desc">{{item.desc}}</text>
           </view>
         </view>
@@ -148,7 +153,8 @@
         <view class="bubu-roster-header">
           <view>
             <text class="section-title no-margin">乐园吉祥物</text>
-            <text class="feed-tip"> {{bubuList.length}}/{{bubuMax}} 位 · 可重复添加 · 断电不丢</text>
+            <text class="feed-tip" wx:if="{{bubuMode === 4}}">按列表顺序逐个蹦跳登场 · 最多 {{bubuMax}} 位 · 断电不丢</text>
+            <text class="feed-tip" wx:else>{{bubuList.length}}/{{bubuMax}} 位 · 可重复添加 · 断电不丢</text>
           </view>
           <text class="bubu-reset-link" bindtap="onBubuReset">恢复全家福</text>
         </view>
