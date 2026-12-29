@@ -21,12 +21,13 @@
 - **收集玩法**：按稀有度权重抽鱼（N 60% / R 25% / SR 11% / SSR 4%），鱼缸出厂 5 条、上限 8 条。满缸时新鱼先挂起，由用户确认放生哪一条；鱼群名单、水草修剪高度、场景与屏幕方向全部写入 NVS，断电不丢。
 - **水草生态**：10 株 4 种水草（阔叶海带 / 细羽水草 / 赤焰珊瑚藻 / 幽光星草）随波摇曳、约 4 分钟长高 1 格，可修剪到 4~106 格并可关闭自动生长。
 - **全息圣诞树**：3D 旋转粒子螺旋树 + 8 角星 + 底座光环，六角晶体雪花飘落，烟花可连发 1~5 朵；场景内不含文字，避免棱镜镜像出反字。
+- **卜卜乐园**：5 位高饱和扁平几何风圆形吉祥物（粉 / 红 / 绿 / 黄 / 蓝），纯整数参数化矢量实时绘制；支持 1~5 位自由添加列表（允许重复添加同款，自动排版 1 人大特写 ~ 5 人 3+2 队形），名单与常驻模式写入 NVS 断电记忆。5 套常驻动作模式（自动轮播 / 站立呼吸 / 左右摇晃 + 同步荧光棒 / 弹性蹦蹦跳跳 / 全屏表情循环），并支持小程序一键触发高能互动（荧光棒打 call / 一起蹦蹦跳）。每位卜卜带独立微表情动画（蓝：眼镜上弹 + V 嘴滞后；粉：歪头斜扬 + 瞳孔放大；绿：快速压扁眨眼 + 右上急闪；黄：半眯细斜线闭眼坏笑；红：顺时针歪头极速眨眼 + 左斜视）。全屏表情模式采用预烘焙径向渐变查表 + 眼 / 嘴双层解耦扫描 + 增量脏区局部刷新（仅刷新变化五官区域，大幅降低 SPI 带宽，稳定 30 FPS）。
 - **三种控制通道**（共用同一套引擎接口，行为一致）：
   - USB 串口 CLI（`feed` / `addfish` / `swap` / `scene` 等 20+ 指令）
   - BLE（NimBLE GATT，JSON 指令 + 状态 Notify），配套微信小程序
   - WiFi + Web API + mDNS `http://prism-fish.local`，无凭据时自动开热点 `Prism-Fish-Setup` 弹出配网页（默认关闭，见[配置](#编译配置--menuconfig)）
 - **45° 分光棱镜光学特调**：全屏纯黑 `#000000` 背景在棱镜中完全透光隐形；内置低压 `1.3" IPS ST7789V` 校准寄存器表（`VCOM=0x20`、`VRHS=0x0B`、Gamma 2.2、`CACE=0x00`），8 档方向预设实时切换并记忆。
-- **零堆分配 · 零浮点 · 零 OS 依赖的引擎**：`components/ascii_ocean` 与 `components/xmas_scene` 不含任何 ESP-IDF / RTOS 头文件，不调用 `new` / `malloc`，不使用 `float` / `double`（`-Wdouble-promotion -Wfloat-conversion -Werror` 把关）。鱼缸引擎对象仅 **2,744 B**，可移植到任意 MCU、RP2040 或桌面端。
+- **零堆分配 · 零浮点 · 零 OS 依赖的引擎**：`components/ascii_ocean`、`components/xmas_scene` 与 `components/bubu_scene` 不含任何 ESP-IDF / RTOS 头文件，不调用 `new` / `malloc`，不使用 `float` / `double`（`-Wdouble-promotion -Wfloat-conversion -Werror` 把关）。鱼缸引擎对象仅 **2,744 B**，可移植到任意 MCU、RP2040 或桌面端。
 - **低带宽刷新**：16 px 条带乒乓双缓冲 SPI DMA（40 MHz）+ 增量脏条带/脏列裁剪，主循环按 33 ms 周期运行（约 30 FPS）。
 
 ---
@@ -80,7 +81,7 @@ LCD 出射光为线偏振光，以 45° 射向分光镜斜面时容易触发布�
 . ~/esp/esp-idf/export.sh
 
 # 2) 克隆
-git clone https://github.com/<你的账号>/Prism-Fish.git
+git clone https://github.com/ZiGmaX809/Prism-Fish.git
 cd Prism-Fish
 
 # 3) 编译：两种芯片各用独立的构建目录与 sdkconfig，互不干扰
@@ -98,6 +99,16 @@ cd Prism-Fish
 | `dist/prism-fish-esp32c3.bin` / `-merged.bin` | ESP32-C3 版本，同上 | 同上 |
 
 ### 烧录
+
+**方式 0（推荐）：一键烧录脚本 `./flash.sh`** —— 自动检测串口、自动识别 ESP32-C3 / ESP32-S3 芯片，优先使用 `usb_reset` 免按键自动复位进入下载模式：
+
+```bash
+./flash.sh             # 自动识别芯片并增量烧录 App（0x10000，保留 NVS 存档）
+./flash.sh -b          # 先编译当前芯片固件，再烧录
+./flash.sh -m          # 整片烧录 merged.bin（0x0，清空 NVS 回到出厂）
+./flash.sh -M          # 烧录后自动打开串口监视器（Ctrl+] 退出）
+./flash.sh -p <串口>   # 手动指定串口
+```
 
 ```bash
 # 方式 A：idf.py 烧录 + 串口监视器（沿用脚本生成的构建目录；Ctrl+] 退出监视器）
@@ -187,8 +198,9 @@ idf.py -B build-s3 menuconfig      # 进入 "Prism Fish Configuration"
 | `dropfish` | 放弃挂起的新鱼，鱼缸不变 |
 | `release <id>` | 放生一条鱼 |
 | `orient [0..7]` | 查看 / 切换屏幕方向（存 NVS） |
-| `scene [ocean\|xmas]` | 查看 / 切换场景（存 NVS） |
+| `scene [ocean\|xmas\|bubu]` | 查看 / 切换场景（存 NVS） |
 | `firework [x] [n]` | 在圣诞树场景发射 `n=1..5` 朵烟花 |
+| `bubu [add <0..4>\|del <idx>\|mode <0..4>\|act <1..3>\|reset]` | 查看 / 管理卜卜乐园吉祥物列表、常驻模式（`0=自动 1=呼吸 2=摇晃 3=蹦跳 4=全屏表情`）与一键互动触发（`1=呼吸 2=荧光棒打call 3=蹦跳`）；列表与模式存 NVS |
 | `ble` | 显示 BLE 广播名、地址与连接状态 |
 | `wifi` / `wifi <ssid> [pass]` / `wifi off` | 查看 / 设置 / 清除 WiFi 凭据（存 NVS，立即生效） |
 | `ip` | 显示 Web 访问地址 |
@@ -212,7 +224,13 @@ BLE 为外设角色，广播名 `Prism-Fish-XXXX`（后四位取自 MAC），断
 
 | JSON 指令 | 纯文本 | 作用 |
 | :--- | :--- | :--- |
-| `{"cmd":"scene","scene":"ocean"}` | `ocean` / `xmas` | 切换场景 |
+| `{"cmd":"scene","scene":"ocean"}` | `ocean` / `xmas` / `bubu` | 切换场景 |
+| `{"cmd":"bubu_add","kind":0..4}` | — | 添加吉祥物到列表（0粉 1红 2绿 3黄 4蓝，上限 5 位） |
+| `{"cmd":"bubu_del","idx":0..4}` | — | 移除指定下标吉祥物（至少保留 1 位） |
+| `{"cmd":"bubu_mode","mode":0..4}` | — | 设置常驻动作模式（0自动 1呼吸 2摇晃 3蹦跳 4全屏表情，存 NVS） |
+| `{"cmd":"bubu_act","act":1..3}` | — | 一键触发高能互动（2荧光棒打call 3一起蹦跳） |
+| `{"cmd":"bubu_reset"}` | — | 恢复默认 5 位全家福 |
+| `{"cmd":"bubu"}` | `bubu` | 请求重发卜卜乐园配置 |
 | `{"cmd":"feed","n":3,"x":-1,"y":18}` | `feed` | 投喂 `n=1..10` 粒；`x=-1` 为随机位置 |
 | `{"cmd":"firework","n":1,"x":-1}` | `firework` | 发射 `n=1..5` 朵烟花 |
 | `{"cmd":"add_fish"}` | `add_fish` | 抽鱼：不满直接入缸，已满则等确认 |
@@ -223,7 +241,7 @@ BLE 为外设角色，广播名 `Prism-Fish-XXXX`（后四位取自 MAC），断
 | `{"cmd":"fish"}` | `fish` | 请求重发鱼群列表 |
 | `{"cmd":"status"}` | `status` | 请求立即推送一次状态 |
 
-STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推送一次，执行命令后最短 200 ms 即可推送：
+STATE 特征上会收到三种 JSON，按键名区分。**状态**每 2 秒推送一次，执行命令后最短 200 ms 即可推送：
 
 ```json
 {"s":0,"f":5,"fd":3,"b":8,"p":4,"fw":0,"hp":180,"tk":1234,"as":0,"lf":0,"lr":0,"ls":2,"rp":0,"kg":1,"kh":42,"fm":8,"pd":0,"rc":0}
@@ -231,7 +249,7 @@ STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推�
 
 | 键 | 含义 | 键 | 含义 |
 | :--- | :--- | :--- | :--- |
-| `s` | 场景：0 鱼缸 / 1 圣诞树 | `tk` | 当前场景累计帧数 |
+| `s` | 场景：0 鱼缸 / 1 圣诞树 / 2 卜卜乐园 | `tk` | 当前场景累计帧数 |
 | `f` / `fd` | 鱼数 / 鱼粮粒数 | `as` | 抽鱼累计序号（每抽一次 +1） |
 | `b` / `p` | 泡泡数 / 粒子数 | `lf` `lr` `ls` | 最近抽中的物种 / 稀有度 / 阶段 |
 | `fw` | 活跃烟花数 | `rp` | 最近一次抽鱼是否发生了替换 |
@@ -246,13 +264,21 @@ STATE 特征上会收到两种 JSON，按键名区分。**状态**每 2 秒推�
 
 每个条目为 `[入缸序号, 物种编号, 阶段]`。入缸序号在设备重启后重新分配，每次连接应以新下发的列表为准。
 
+**卜卜配置**在连接后以及列表 / 模式变化时额外推送一条：
+
+```json
+{"bb":{"m":0,"l":[0,1,2,3,4]}}
+```
+
+`m` 为动作模式（0..4），`l` 为当前上场的吉祥物编号列表（0粉 1红 2绿 3黄 4蓝）。单独成条同样是为了避免撑爆 iPhone 单包 MTU。
+
 **小程序**位于 [`miniprogram/`](miniprogram)，零依赖、无后端，手机 BLE 直连：
 
 1. 用微信开发者工具「导入项目」选择 `miniprogram/` 目录。
 2. 真机预览（BLE 需要在真实手机上运行，开发者工具模拟器不支持）。
 3. 首页「搜索设备」→ 选择 `Prism-Fish-xxxx` 连接。
 
-功能：场景切换、投喂（1~10 粒）、烟花连发、随机加一条（含稀有度与鱼种图鉴）、我的鱼群、满缸替换确认、水草修剪与自动生长、运行状态。`miniprogram/images/fish/` 下的 `fish-<物种>-<阶段>.png` 由固件同款点阵与调色板导出。
+功能：场景切换、投喂（1~10 粒）、烟花连发、随机加一条（含稀有度与鱼种图鉴）、我的鱼群、满缸替换确认、水草修剪与自动生长、运行状态，以及卜卜乐园（场景切换、一键互动打 call / 蹦跳、5 种动作模式切换、吉祥物列表管理与恢复全家福）。`miniprogram/images/fish/` 下的 `fish-<物种>-<阶段>.png` 由固件同款点阵与调色板导出；`miniprogram/images/bubu/bubu-0..4.png` 为 5 位卜卜的同款透明头像。
 
 > "随机加一条"的 6 小时冷却由小程序实现（时间戳存在手机本地存储），固件本身不限制抽鱼频率，串口 `addfish` 没有冷却。
 
@@ -306,7 +332,8 @@ Prism-Fish/
 │   │       ├── fish_renderer.cpp         # 物种调色板与鱼群绘制
 │   │       ├── kelp_field.cpp            # 水草
 │   │       └── ocean_world.cpp           # 仿真、抽鱼、脏条带渲染
-│   └── xmas_scene/            # 全息圣诞树场景（粒子螺旋树 / 雪花 / 烟花）
+│   ├── xmas_scene/            # 全息圣诞树场景（粒子螺旋树 / 雪花 / 烟花）
+│   └── bubu_scene/            # ★ 卜卜乐园场景（5 位参数化吉祥物 / 微表情 / 荧光棒 / 全屏表情循环）
 ├── main/
 │   ├── main.cpp               # 30 FPS 场景主循环、NVS、串口 CLI
 │   ├── af_ble.c / .h          # NimBLE GATT 服务与状态 Notify
@@ -325,6 +352,7 @@ Prism-Fish/
 ├── sdkconfig.defaults.esp32s3 # ESP32-S3 目标覆盖
 ├── sdkconfig.defaults.esp32c3 # ESP32-C3 目标覆盖
 ├── build_dual.sh              # 双芯片构建 -> build-s3/ build-c3/ -> dist/
+├── flash.sh                   # 一键自动识别芯片烧录脚本（免按键复位）
 └── build.sh                   # WSL 构建并输出到 Windows 桌面
 ```
 
@@ -354,7 +382,7 @@ g_ocean.step_frame();
 g_ocean.render_frame(s_strip_a, s_strip_b, my_lcd_draw_rect_cb, nullptr);
 ```
 
-`components/xmas_scene/` 同样只依赖 `ascii_ocean` 的公共头，移植方式相同。
+`components/xmas_scene/` 与 `components/bubu_scene/` 同样只依赖 `ascii_ocean` 的公共头，`bubu_scene` 也是零 OS 依赖，移植方式相同。
 
 ---
 
@@ -364,18 +392,20 @@ ESP-IDF `v5.5.4`，默认配置（串口 CLI 与 BLE 开启、WiFi 关闭），�
 
 | 指标 | ESP32-S3 | ESP32-C3 |
 | :--- | ---: | ---: |
-| **固件镜像体积** | `548.2 KB` | `561.0 KB` |
-| **App 分区剩余**（`0x3F0000`） | `86.4%` | `86%` |
+| **固件镜像体积** | `582.1 KB` | `599.5 KB` |
+| **App 分区剩余**（`0x3F0000`） | `85.6%` | `85.1%` |
 | `ascii_ocean` 鱼缸引擎 | `35.7 KB` | `38.5 KB` |
+| `bubu_scene` 卜卜乐园场景 | `27.5 KB` | `31.6 KB` |
 | `xmas_scene` 圣诞树场景 | `8.2 KB` | `9.3 KB` |
-| `af_display` 显示驱动 | `3.5 KB` | `4.2 KB` |
+| `af_display` 显示驱动 | `3.2 KB` | `3.9 KB` |
 | NimBLE 协议栈 | `152.7 KB` | `179.4 KB` |
 | **`sizeof(AsciiOceanWorld)`** | `2,744 B` | `2,744 B` |
 | **`sizeof(XmasScene)`** | `1,064 B` | `1,064 B` |
-| 静态 RAM 占用（含放在 RAM 里的代码） | `101.8 KB`（30.5%） | `104.9 KB`（33.4%） |
-| 剩余内部 RAM | `231.9 KB` | `208.9 KB` |
+| **`sizeof(BubuScene)`** | `3,944 B` | `3,944 B` |
+| 静态 RAM 占用（含放在 RAM 里的代码） | `105.7 KB`（31.7%） | `108.7 KB`（34.6%） |
+| 剩余内部 RAM | `228.1 KB` | `205.1 KB` |
 
-两个引擎都是全静态对象池，不含指针成员，体积与目标位宽无关：鱼缸为鱼 8 / 鱼粮 24 / 泡泡 32 / 粒子 32，圣诞树为雪花 30 / 烟花 6。
+三个引擎都是全静态对象池，不含指针成员，体积与目标位宽无关：鱼缸为鱼 8 / 鱼粮 24 / 泡泡 32 / 粒子 32，圣诞树为雪花 30 / 烟花 6，卜卜乐园为吉祥物 5 / 荧光棒 6 / 背景星光 22 / 粒子 28。
 
 ---
 

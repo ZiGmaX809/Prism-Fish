@@ -1,0 +1,198 @@
+/*
+ * 鱼缸页面的鱼群相关样式：
+ *   - 「我的鱼群」卡片（设备下发的鱼群名单）
+ *   - 鱼缸已满时的替换确认面板（全屏遮罩 + 底部弹层）
+ *   - 各处显示的像素鱼图片（images/fish/ 下固件同款精灵生成的 PNG）
+ *
+ * 由 pages/index/index.wxss 在文件末尾 @import，与抽卡结果卡片共用 .rarity-* 徽章配色。
+ */
+
+/* 像素鱼图片：固定小框 + aspectFit，13 种鱼 3 个阶段的长宽比各不相同，等比缩放不裁切。
+   pixelated 保持像素边缘锐利不发糊；image 默认 display:inline-block，这里统一当 flex 子项处理 */
+.fish-img,
+.swap-option-img,
+.draw-img,
+.swap-new-img,
+.dex-fish-img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  flex-shrink: 0;
+}
+
+.fish-img,
+.swap-option-img {
+  width: 84rpx;
+  height: 44rpx;
+}
+
+.draw-img {
+  width: 120rpx;
+  height: 56rpx;
+}
+
+.swap-new-img {
+  width: 150rpx;
+  height: 68rpx;
+}
+
+/* 我的鱼群卡片：设备下发的鱼群名单，一行一条，按入缸先后排列 */
+.fish-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18rpx;
+  border-color: rgba(120, 185, 255, 0.24);
+}
+
+.fish-empty {
+  padding: 16rpx 0;
+  font-size: 24rpx;
+  color: #86a2c2;
+  text-align: center;
+}
+
+.fish-row {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: 12rpx 4rpx;
+  border-bottom: 1rpx solid rgba(110, 175, 255, 0.1);
+}
+
+.fish-row:last-child {
+  border-bottom: none;
+}
+
+.fish-order {
+  width: 34rpx;
+  font-size: 24rpx;
+  color: #6f8dad;
+  text-align: center;
+}
+
+.fish-name {
+  flex: 1;
+  font-size: 26rpx;
+  color: #e6f0fb;
+}
+
+.fish-stage {
+  font-size: 22rpx;
+  color: #93afc9;
+}
+
+/* 鱼缸已满：替换确认面板（全屏半透明遮罩 + 底部弹层） */
+.swap-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(4, 10, 20, 0.74);
+}
+
+.swap-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+  width: 100%;
+  padding: 32rpx 28rpx calc(32rpx + env(safe-area-inset-bottom));
+  border-radius: 28rpx 28rpx 0 0;
+  border-top: 1rpx solid rgba(255, 208, 84, 0.35);
+  background: #0c1b2f;
+}
+
+.swap-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #f5f9ff;
+}
+
+/* 新抽到的那条鱼：稀有度配色与抽卡结果卡片共用 .rarity-* 规则 */
+.swap-new {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 16rpx;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1rpx solid rgba(140, 180, 216, 0.25);
+}
+
+.swap-new-label {
+  font-size: 22rpx;
+  color: #93afc9;
+}
+
+.swap-new-name {
+  flex: 1;
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #f3f8ff;
+}
+
+.swap-desc {
+  font-size: 24rpx;
+  line-height: 1.55;
+  color: #93adc9;
+}
+
+/* 旧鱼候选列表：最多 8 条，超出高度时在列表内部滚动，保证底部按钮始终可见 */
+.swap-list {
+  max-height: 46vh;
+}
+
+.swap-option {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  margin-bottom: 12rpx;
+  padding: 20rpx 16rpx;
+  border-radius: 16rpx;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1rpx solid rgba(130, 180, 240, 0.14);
+}
+
+.swap-option-on {
+  background: rgba(255, 107, 107, 0.12);
+  border-color: rgba(255, 130, 130, 0.6);
+}
+
+/* 单选圆圈：选中时用内描边做出实心圆点效果 */
+.swap-radio {
+  width: 32rpx;
+  height: 32rpx;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2rpx solid rgba(140, 180, 216, 0.5);
+}
+
+.swap-option-on .swap-radio {
+  border-color: #ff8a8a;
+  background: #ff8a8a;
+  box-shadow: inset 0 0 0 6rpx #0c1b2f;
+}
+
+.swap-rec {
+  font-size: 20rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 107, 107, 0.16);
+  color: #ff9c9c;
+}
+
+/* 弹层里按钮占满一行：带 .swap-sheet 前缀提高特异性，覆盖通用 .ghost-btn 的 flex:1，
+   避免按钮被纵向 flex 拉伸占满剩余高度 */
+.swap-sheet .swap-confirm-btn,
+.swap-sheet .swap-cancel-btn {
+  flex: none;
+  width: 100%;
+}
+
+.swap-note {
+  font-size: 22rpx;
+  color: #86a2c2;
+  text-align: center;
+}

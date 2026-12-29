@@ -1,0 +1,446 @@
+<view class="container">
+  <!-- 顶部连接状态栏 -->
+  <view class="status-bar">
+    <view class="status-left">
+      <view class="dot {{connected ? 'dot-on' : (scanning ? 'dot-scan' : 'dot-off')}}"></view>
+      <view class="status-texts">
+        <text class="device-title">{{connected ? deviceName : '未连接设备'}}</text>
+        <text class="device-sub">{{connected ? 'BLE 直连中 · 实时同步' : (scanning ? '正在扫描附近 Prism-Fish...' : '打开电源后点击搜索')}}</text>
+      </view>
+    </view>
+    <view class="status-badge {{connected ? 'badge-on' : ''}}">
+      {{connected ? '已连接' : '离线'}}
+    </view>
+  </view>
+
+  <!-- 错误 / 提示信息 -->
+  <view wx:if="{{errorMsg}}" class="alert-bar">
+    <text class="alert-text">{{errorMsg}}</text>
+  </view>
+
+  <!-- 未连接视图：扫描与设备列表 -->
+  <view wx:if="{{!connected}}" class="section">
+    <view class="card scan-card">
+      <text class="section-title">蓝牙设备</text>
+      <text class="scan-desc">通过低功耗蓝牙直连 ESP32 棱镜（无需 WiFi 或服务器），支持切换鱼缸/圣诞树/卜卜乐园与实时互动。</text>
+      <button class="primary-btn" bindtap="onToggleScan" disabled="{{connecting}}">
+        <view wx:if="{{scanning}}" class="spinner"></view>
+        <text>{{connecting ? '正在连接...' : (scanning ? '停止搜索' : '搜索设备')}}</text>
+      </button>
+    </view>
+
+    <view wx:if="{{devices.length > 0}}" class="device-list">
+      <view
+        wx:for="{{devices}}"
+        wx:key="deviceId"
+        class="card device-item {{connectingId === item.deviceId ? 'device-item-active' : ''}}"
+        data-device-id="{{item.deviceId}}"
+        data-name="{{item.displayName}}"
+        bindtap="onConnectDevice"
+      >
+        <view class="device-info">
+          <text class="device-name">{{item.displayName}}</text>
+          <text class="device-meta">{{item.rssi}} dBm</text>
+        </view>
+        <view class="device-right">
+          <view class="signal-bars">
+            <view class="bar bar-1 {{item.level >= 1 ? 'bar-on' : ''}}"></view>
+            <view class="bar bar-2 {{item.level >= 2 ? 'bar-on' : ''}}"></view>
+            <view class="bar bar-3 {{item.level >= 3 ? 'bar-on' : ''}}"></view>
+            <view class="bar bar-4 {{item.level >= 4 ? 'bar-on' : ''}}"></view>
+          </view>
+          <text class="connect-link">{{connectingId === item.deviceId ? '连接中' : '连接'}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view wx:elif="{{!scanning}}" class="empty-hint">
+      <text>暂未发现设备</text>
+      <text class="empty-sub">请确认设备已上电且手机蓝牙已开启</text>
+    </view>
+  </view>
+
+  <!-- 已连接视图：场景切换 + 投喂 + 状态 -->
+  <view wx:else class="section">
+    <view class="block">
+      <text class="section-title">显示场景</text>
+      <view class="scene-grid">
+        <view
+          class="card scene-card scene-ocean {{stats.scene === 'ocean' ? 'scene-active-ocean' : ''}}"
+          data-scene="ocean"
+          bindtap="onSwitchScene"
+        >
+          <text class="scene-icon">🐟</text>
+          <text class="scene-name">像素鱼缸</text>
+          <text class="scene-sub">Ocean</text>
+          <text class="scene-tag">{{stats.scene === 'ocean' ? '当前' : '切换'}}</text>
+        </view>
+        <view
+          class="card scene-card scene-xmas {{stats.scene === 'xmas' ? 'scene-active-xmas' : ''}}"
+          data-scene="xmas"
+          bindtap="onSwitchScene"
+        >
+          <text class="scene-icon">🎄</text>
+          <text class="scene-name">全息圣诞树</text>
+          <text class="scene-sub">Xmas Holo</text>
+          <text class="scene-tag">{{stats.scene === 'xmas' ? '当前' : '切换'}}</text>
+        </view>
+        <view
+          class="card scene-card scene-bubu {{stats.scene === 'bubu' ? 'scene-active-bubu' : ''}}"
+          data-scene="bubu"
+          bindtap="onSwitchScene"
+        >
+          <text class="scene-icon">🎈</text>
+          <text class="scene-name">卜卜乐园</text>
+          <text class="scene-sub">Bubu Park</text>
+          <text class="scene-tag">{{stats.scene === 'bubu' ? '当前' : '切换'}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 卜卜乐园专属控制区：一键互动 + 动作模式 + 吉祥物添加列表 -->
+    <block wx:if="{{stats.scene === 'bubu'}}">
+      <view class="card bubu-card">
+        <view class="feed-header">
+          <text class="section-title no-margin">一键互动</text>
+          <text class="feed-tip">即时触发高能表演，随后回到当前模式</text>
+        </view>
+        <view class="bubu-trigger-row">
+          <button
+            class="bubu-trigger-btn bubu-trigger-sway"
+            data-act="2"
+            bindtap="onBubuTrigger"
+            disabled="{{busy}}"
+          >
+            🪄 荧光棒打call
+          </button>
+          <button
+            class="bubu-trigger-btn bubu-trigger-bounce"
+            data-act="3"
+            bindtap="onBubuTrigger"
+            disabled="{{busy}}"
+          >
+            🦘 一起蹦蹦跳
+          </button>
+        </view>
+      </view>
+
+      <view class="card bubu-card">
+        <view class="feed-header">
+          <text class="section-title no-margin">动作模式</text>
+          <text class="feed-tip">30 FPS 顺滑动画 · 断电记忆</text>
+        </view>
+        <view class="bubu-mode-grid">
+          <view
+            wx:for="{{bubuModes}}"
+            wx:key="mode"
+            class="bubu-mode-chip {{bubuMode === item.mode ? 'bubu-mode-chip-on' : ''}}"
+            data-mode="{{item.mode}}"
+            bindtap="onBubuSelectMode"
+          >
+            <text class="bubu-mode-name">{{item.label}}</text>
+            <text class="bubu-mode-desc">{{item.desc}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="card bubu-card">
+        <view class="bubu-roster-header">
+          <view>
+            <text class="section-title no-margin">乐园吉祥物</text>
+            <text class="feed-tip"> {{bubuList.length}}/{{bubuMax}} 位 · 可重复添加 · 断电不丢</text>
+          </view>
+          <text class="bubu-reset-link" bindtap="onBubuReset">恢复全家福</text>
+        </view>
+
+        <view wx:if="{{bubuList.length === 0}}" class="fish-empty">
+          <text>正在读取吉祥物列表...</text>
+        </view>
+        <view wx:else class="bubu-roster-list">
+          <view wx:for="{{bubuList}}" wx:key="index" class="bubu-roster-row">
+            <text class="bubu-order">{{index + 1}}</text>
+            <image class="bubu-avatar" src="{{item.img}}" mode="aspectFit" />
+            <text class="bubu-row-name">{{item.name}}</text>
+            <text
+              class="bubu-del-btn {{bubuList.length <= 1 ? 'bubu-del-btn-disabled' : ''}}"
+              data-idx="{{index}}"
+              bindtap="onBubuDel"
+            >
+              移除
+            </text>
+          </view>
+        </view>
+
+        <view class="bubu-add-section">
+          <text class="bubu-add-title">{{bubuList.length >= bubuMax ? '已达上限 5 位，可先移除后再添加' : '点击添加吉祥物到舞台'}}</text>
+          <view class="bubu-picker-grid">
+            <view
+              wx:for="{{bubuMascots}}"
+              wx:key="kind"
+              class="bubu-pick-item {{bubuList.length >= bubuMax ? 'bubu-pick-item-full' : ''}}"
+              data-kind="{{item.kind}}"
+              bindtap="onBubuAdd"
+            >
+              <image class="bubu-pick-img" src="{{item.img}}" mode="aspectFit" />
+              <text class="bubu-pick-name">{{item.name}}</text>
+              <text class="bubu-pick-plus">+ 添加</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- 互动区：圣诞树模式为“发射烟花”，鱼缸模式为“投喂鱼粮” -->
+    <view wx:elif="{{stats.scene === 'xmas'}}" class="card feed-card fw-card">
+      <view class="feed-header">
+        <text class="section-title no-margin">发射烟花</text>
+        <text class="feed-tip">在全息圣诞树旁绽放</text>
+      </view>
+      <view class="count-row">
+        <view
+          wx:for="{{fireworkCounts}}"
+          wx:key="*this"
+          class="count-chip {{fireworkCount === item ? 'count-chip-fw' : ''}}"
+          data-count="{{item}}"
+          bindtap="onSelectFireworkCount"
+        >
+          {{item}} 发
+        </view>
+      </view>
+      <button
+        class="primary-btn fw-btn"
+        bindtap="onLaunchFirework"
+        disabled="{{busy}}"
+      >
+        🎆 发射烟花
+      </button>
+    </view>
+
+    <view wx:else class="card feed-card">
+      <view class="feed-header">
+        <text class="section-title no-margin">投喂鱼粮</text>
+        <text class="feed-tip">落入水面随机位置</text>
+      </view>
+      <view class="count-row">
+        <view
+          wx:for="{{feedCounts}}"
+          wx:key="*this"
+          class="count-chip {{feedCount === item ? 'count-chip-active' : ''}}"
+          data-count="{{item}}"
+          bindtap="onSelectFeedCount"
+        >
+          {{item}} 粒
+        </view>
+      </view>
+      <button
+        class="primary-btn feed-btn"
+        bindtap="onFeed"
+        disabled="{{busy}}"
+      >
+        立即投喂
+      </button>
+    </view>
+
+    <!-- 鱼缸专属：随机加一条鱼（6 小时冷却）。鱼缸满 8 条后，新鱼需要用户确认替换谁 -->
+    <view wx:if="{{stats.scene === 'ocean'}}" class="card gacha-card">
+      <view class="feed-header">
+        <text class="section-title no-margin">随机加一条</text>
+        <text class="feed-tip">{{addFishRemainSec > 0 ? '冷却 ' + addFishRemainText : stats.fish + '/' + stats.fishMax + ' 条 · 按稀有度随机 · 6h 冷却'}}</text>
+      </view>
+
+      <view wx:if="{{lastDrawResult}}" class="draw-result {{lastDrawResult.rarityCls}}">
+        <view class="draw-left">
+          <image wx:if="{{lastDrawResult.img}}" class="draw-img" src="{{lastDrawResult.img}}" mode="aspectFit" />
+          <text class="rarity-badge {{lastDrawResult.rarityCls}}-badge">{{lastDrawResult.rarityCode}}</text>
+          <text class="draw-name">{{lastDrawResult.name}}</text>
+          <text class="draw-stage">{{lastDrawResult.stageName}}</text>
+        </view>
+        <text class="draw-tag">{{lastDrawResult.replacedName ? '已替换 ' + lastDrawResult.replacedName : '已入缸'}}</text>
+      </view>
+
+      <button
+        class="primary-btn gacha-btn {{addFishRemainSec > 0 ? 'gacha-btn-cd' : ''}}"
+        bindtap="onAddRandomFish"
+        disabled="{{busy || addingFish || addFishRemainSec > 0}}"
+      >
+        <view wx:if="{{addingFish}}" class="spinner"></view>
+        <text>{{addingFish ? '正在放入鱼缸...' : (addFishRemainSec > 0 ? '冷却中 ' + addFishRemainText : '🎲 随机加一条')}}</text>
+      </button>
+
+      <view class="dex-toggle" bindtap="onToggleDex">
+        <text>{{showDex ? '收起稀有度与鱼种图鉴 ▲' : '查看稀有度与鱼种概率 ▼'}}</text>
+      </view>
+
+      <view wx:if="{{showDex}}" class="dex-panel">
+        <view wx:for="{{rarityGroups}}" wx:key="rarity" class="dex-row">
+          <view class="dex-head">
+            <text class="rarity-badge {{item.cls}}-badge">{{item.code}}</text>
+            <text class="dex-pct">{{item.label}} · {{item.pct}}</text>
+          </view>
+          <view class="dex-fish-grid">
+            <view wx:for="{{item.species}}" wx:for-item="fish" wx:key="id" class="dex-fish-chip">
+              <image wx:if="{{fish.img}}" class="dex-fish-img" src="{{fish.img}}" mode="aspectFit" />
+              <view class="dex-fish-meta">
+                <text class="dex-fish-name">{{fish.name}}</text>
+                <text class="dex-fish-pct">{{fish.weight}}%</text>
+              </view>
+            </view>
+          </view>
+        </view>
+        <view class="dex-kelp">
+          <text class="dex-kelp-label">水草生态：</text>
+          <text class="dex-kelp-names">阔叶海带 / 细羽水草 / 赤焰珊瑚藻(稀有) / 幽光星草(史诗)</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 鱼缸专属：我的鱼群（设备推送的鱼群列表，按入缸先后；断电重启后保持）。
+         旧固件（状态里没有 fm 字段）不支持列表，整张卡片不显示 -->
+    <view wx:if="{{stats.scene === 'ocean' && stats.fishListSupported !== false}}" class="card fish-card">
+      <view class="feed-header">
+        <text class="section-title no-margin">我的鱼群</text>
+        <text class="feed-tip">{{stats.fish}}/{{stats.fishMax}} 条 · 断电不丢</text>
+      </view>
+
+      <view wx:if="{{fishList.length === 0}}" class="fish-empty">
+        <text>正在读取鱼群...</text>
+      </view>
+
+      <view wx:else>
+        <view wx:for="{{fishList}}" wx:key="id" class="fish-row">
+          <text class="fish-order">{{index + 1}}</text>
+          <image wx:if="{{item.img}}" class="fish-img" src="{{item.img}}" mode="aspectFit" />
+          <text class="rarity-badge {{item.rarityCls}}-badge">{{item.rarityCode}}</text>
+          <text class="fish-name">{{item.name}}</text>
+          <text class="fish-stage">{{item.stageName}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 鱼缸专属：水草养护（修剪 + 自动生长开关） -->
+    <view wx:if="{{stats.scene === 'ocean'}}" class="card kelp-card">
+      <view class="feed-header">
+        <text class="section-title no-margin">水草养护</text>
+        <text class="feed-tip">平均 {{stats.kelpHeight}} 格 · {{stats.kelpGrowth ? '生长中 · 约 4 分钟 +1 格' : '生长已停'}}</text>
+      </view>
+
+      <view class="count-row">
+        <view
+          wx:for="{{kelpTrimOptions}}"
+          wx:key="cells"
+          class="count-chip {{kelpTrimCells === item.cells ? 'count-chip-active' : ''}}"
+          data-cells="{{item.cells}}"
+          bindtap="onSelectKelpTrim"
+        >
+          {{item.label}}
+        </view>
+      </view>
+
+      <button
+        class="primary-btn kelp-trim-btn"
+        bindtap="onTrimKelp"
+        disabled="{{busy}}"
+      >
+        ✂️ 修剪水草
+      </button>
+
+      <view class="kelp-growth-row" bindtap="onToggleKelpGrowth">
+        <view class="kelp-growth-texts">
+          <text class="kelp-growth-title">自动生长</text>
+          <text class="kelp-growth-sub">关闭后水草保持当前高度（重启也保持）</text>
+        </view>
+        <view class="kelp-switch {{stats.kelpGrowth ? 'kelp-switch-on' : ''}}">
+          <view class="kelp-switch-dot"></view>
+        </view>
+      </view>
+    </view>
+
+    <view class="card stats-card">
+      <view class="stats-header">
+        <text class="section-title no-margin">运行状态</text>
+        <text class="stats-tick">Tick {{stats.tick}}</text>
+      </view>
+      <view class="stats-grid">
+        <view class="stat-item">
+          <text class="stat-val">{{stats.scene === 'bubu' ? bubuList.length : stats.fish}}</text>
+          <text class="stat-label">{{stats.scene === 'bubu' ? '吉祥物' : '鱼数量'}}</text>
+        </view>
+        <view class="stat-item">
+          <text class="stat-val">{{stats.scene === 'xmas' ? stats.fireworks : (stats.scene === 'bubu' ? bubuModeLabel : stats.food)}}</text>
+          <text class="stat-label">{{stats.scene === 'xmas' ? '烟花' : (stats.scene === 'bubu' ? '动作模式' : '鱼粮')}}</text>
+        </view>
+        <view class="stat-item">
+          <text class="stat-val">{{stats.bubbles}}</text>
+          <text class="stat-label">泡泡</text>
+        </view>
+        <view class="stat-item">
+          <text class="stat-val">{{stats.particles}}</text>
+          <text class="stat-label">粒子</text>
+        </view>
+        <view class="stat-item">
+          <text class="stat-val">{{stats.heapKb}}K</text>
+          <text class="stat-label">剩余内存</text>
+        </view>
+        <view class="stat-item">
+          <text class="stat-val">{{stats.scene === 'xmas' ? '圣诞' : (stats.scene === 'bubu' ? '卜卜' : '鱼缸')}}</text>
+          <text class="stat-label">当前场景</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="action-row">
+      <button class="ghost-btn" bindtap="onRefreshStatus">刷新状态</button>
+      <button class="danger-btn" bindtap="onDisconnect">断开连接</button>
+    </view>
+  </view>
+</view>
+
+<!-- 鱼缸已满：抽到的新鱼先不入缸，请用户选一条放生来交换（或放弃新鱼）。
+     全屏遮罩 + 底部弹层；断线时页面逻辑会自动关闭它 -->
+<view wx:if="{{swapSheet}}" class="swap-mask">
+  <view class="swap-sheet">
+    <text class="swap-title">鱼缸已满，放生哪条？</text>
+
+    <view class="swap-new {{swapSheet.newFish.rarityCls}}">
+      <image wx:if="{{swapSheet.newFish.img}}" class="swap-new-img" src="{{swapSheet.newFish.img}}" mode="aspectFit" />
+      <text class="swap-new-label">新抽到</text>
+      <text class="rarity-badge {{swapSheet.newFish.rarityCls}}-badge">{{swapSheet.newFish.rarityCode}}</text>
+      <text class="swap-new-name">{{swapSheet.newFish.name}}</text>
+      <text class="fish-stage">{{swapSheet.newFish.stageName}}</text>
+    </view>
+
+    <text class="swap-desc">鱼缸最多 {{stats.fishMax}} 条。选一条放生，给新鱼腾位置（已默认选中最普通、入缸最早的一条）：</text>
+
+    <scroll-view scroll-y class="swap-list">
+      <view wx:if="{{swapSheet.options.length === 0}}" class="fish-empty">
+        <text>正在读取鱼群...</text>
+      </view>
+      <view
+        wx:for="{{swapSheet.options}}"
+        wx:key="id"
+        class="swap-option {{swapSheet.selectedId === item.id ? 'swap-option-on' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSwapPick"
+      >
+        <view class="swap-radio"></view>
+        <image wx:if="{{item.img}}" class="swap-option-img" src="{{item.img}}" mode="aspectFit" />
+        <text class="rarity-badge {{item.rarityCls}}-badge">{{item.rarityCode}}</text>
+        <text class="fish-name">{{item.name}}</text>
+        <text class="fish-stage">{{item.stageName}}</text>
+        <text wx:if="{{item.recommended}}" class="swap-rec">建议放生</text>
+      </view>
+    </scroll-view>
+
+    <button
+      class="primary-btn swap-confirm-btn"
+      bindtap="onSwapConfirm"
+      disabled="{{busy || !swapSheet.selectedId}}"
+    >
+      放生选中的鱼，放入新鱼
+    </button>
+    <button class="ghost-btn swap-cancel-btn" bindtap="onSwapCancel" disabled="{{busy}}">
+      放弃新鱼
+    </button>
+    <text class="swap-note">放弃后本次抽鱼机会作废，不退还冷却时间</text>
+  </view>
+</view>
